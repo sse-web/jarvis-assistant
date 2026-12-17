@@ -5,16 +5,16 @@ apply plugin: "com.facebook.react"
 react { autolinkLibrariesWithApp() }
 
 android {
-    namespace "com.jarvis"
+    namespace "SSE.world.spectrum"
     compileSdk rootProject.ext.compileSdkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
     ndkVersion rootProject.ext.ndkVersion
     defaultConfig {
-        applicationId "com.jarvis"
+        applicationId "SSE.world.spectrum"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "0.1.0"
+        versionCode 2
+        versionName "0.2.0"
     }
     buildTypes { release { signingConfig signingConfigs.debug } }
 }

@@ -19,11 +19,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.10.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: spectrum-debug-key
+      - name: Keep the same signing key
+        run: |
+          mkdir -p ~/.android
+          test -f ~/.android/debug.keystore || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug"
       - run: npm install
       - name: Build APK
         working-directory: android
         run: gradle assembleRelease
       - uses: actions/upload-artifact@v6
         with:
-          name: jarvis-apk
+          name: spectrum-apk
           path: android/app/build/outputs/apk/release/app-release.apk
