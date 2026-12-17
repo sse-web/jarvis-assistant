@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {DeviceEventEmitter, NativeModules, PermissionsAndroid, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput} from 'react-native';
 import RNFS from 'react-native-fs';
 import {initWhisper, WhisperContext} from 'whisper.rn';
+import {handleReminder} from './reminders';
 import {initLlama, LlamaContext} from 'llama.rn';
 
 const HF = 'https://huggingface.co';
@@ -26,6 +27,30 @@ export default function App() {
   const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const [wake, setWake] = useState(false);
+
+  async function toggleWake() {
+    if (wake) {
+      NativeModules.Wake.stop();
+      setWake(false);
+      return;
+    }
+    const mic = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+    await PermissionsAndroid.request('android.permission.POST_NOTIFICATIONS' as any);
+    if (mic === PermissionsAndroid.RESULTS.GRANTED) {
+      NativeModules.Wake.start();
+      setWake(true);
+    }
+  }
+
+  async function onWake() {
+    setListening(true);
+    setStatus('Listening…');
+    stopRef.current = () => NativeModules.LiveSpeech.stop();
+    await NativeModules.Voice.speak('Yes?').catch(() => {});
+    NativeModules.LiveSpeech.start();
+  }
+
   async function model(url: string) {
     const path = `${DIR}/${url.split('/').pop()}`;
     if (!(await RNFS.exists(path))) {
@@ -46,10 +71,22 @@ export default function App() {
     stopRef.current = null;
     if (!said) {
       setStatus('I heard nothing');
+      NativeModules.Wake.resume();
       return;
     }
     setBusy(true);
     try {
+      const done = await handleReminder(said);
+      if (done) {
+        turnsRef.current = [...turnsRef.current, {caller: nameRef.current, said, response: done}];
+        setTurns(turnsRef.current);
+        setHeard('');
+        await RNFS.writeFile(HISTORY, JSON.stringify(turnsRef.current), 'utf8');
+        setStatus('Speaking… (tap here to stop)');
+        await NativeModules.Voice.speak(done);
+        setStatus('Tap Speak');
+        return;
+      }
       if (!llama.current) {
         const path = await model(BRAIN);
         setStatus('Loading Qwen…');
@@ -65,7 +102,7 @@ export default function App() {
       const res = await llama.current.completion(
         {
           messages: [
-            {role: 'system', content: `You are Spectrum, a voice assistant talking to ${caller}. Answer briefly in plain text. You cannot set alarms or reminders yet.`},
+            {role: 'system', content: `You are Spectrum, a voice assistant talking to ${caller}. Answer briefly in plain text. The app sets reminders itself; never claim that you set one.`},
             ...past,
             {role: 'user', content: said},
           ],
@@ -92,6 +129,7 @@ export default function App() {
     } catch (e) {
       setStatus(String(e));
     } finally {
+      NativeModules.Wake.resume();
       setBusy(false);
     }
   }
@@ -104,6 +142,7 @@ export default function App() {
       })
       .catch(() => {});
     const sub = DeviceEventEmitter.addListener('speech', e => {
+      if (e.type === 'wake') onWake();
       if (e.type === 'partial') setHeard(e.text);
       if (e.type === 'final') {
         setHeard(e.text);
@@ -113,6 +152,7 @@ export default function App() {
         setListening(false);
         stopRef.current = null;
         setStatus(e.text);
+        NativeModules.Wake.resume();
       }
     });
     return () => sub.remove();
@@ -132,6 +172,7 @@ export default function App() {
         return;
       }
       setHeard('');
+      NativeModules.Wake.pause();
       if (live) {
         stopRef.current = () => NativeModules.LiveSpeech.stop();
         setListening(true);
@@ -174,6 +215,9 @@ export default function App() {
         onChangeText={v => {setName(v); nameRef.current = v;}} />
       <Pressable onPress={() => setLive(!live)} disabled={listening || busy}>
         <Text style={s.status}>Speech: {live ? 'Live (Android)' : 'Whisper'} · tap to change</Text>
+      </Pressable>
+      <Pressable onPress={toggleWake}>
+        <Text style={s.status}>Wake word "Spectrum": {wake ? 'On' : 'Off'}</Text>
       </Pressable>
       <ScrollView style={s.box}>
         {turns.map((t, i) => (

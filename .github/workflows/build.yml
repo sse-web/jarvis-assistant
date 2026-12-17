@@ -35,6 +35,15 @@ jobs:
           curl -fL --retry 3 -o android/app/libs/sherpa-onnx.aar $base/v1.12.40/sherpa-onnx-1.12.40.aar
           curl -fL --retry 3 $base/tts-models/kokoro-int8-en-v0_19.tar.bz2 | tar -xj -C android/app/src/main/assets
           mv android/app/src/main/assets/kokoro-int8-en-v0_19 android/app/src/main/assets/kokoro
+          m=sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
+          curl -fL --retry 3 $base/kws-models/$m.tar.bz2 | tar -xj
+          out=android/app/src/main/assets/kws; mkdir -p $out
+          for n in encoder decoder joiner; do cp $m/$n-epoch-12-avg-2-chunk-16-left-64.onnx $out/$n.onnx; done
+          cp $m/tokens.txt $out/
+          pip install sherpa-onnx sentencepiece pypinyin
+          echo "SPECTRUM :2.0 #0.25 @SPECTRUM" > words.txt
+          sherpa-onnx-cli text2token --tokens $m/tokens.txt --tokens-type bpe --bpe-model $m/bpe.model words.txt $out/keywords.txt
+          cat $out/keywords.txt
       - name: Build APK
         working-directory: android
         run: gradle assembleRelease
