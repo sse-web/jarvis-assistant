@@ -5,12 +5,12 @@ apply plugin: "com.facebook.react"
 react { autolinkLibrariesWithApp() }
 
 android {
-    namespace "SSE.world.spectrum"
+    namespace "sse.world.spectrum"
     compileSdk rootProject.ext.compileSdkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
     ndkVersion rootProject.ext.ndkVersion
     defaultConfig {
-        applicationId "SSE.world.spectrum"
+        applicationId "sse.world.spectrum"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 2
