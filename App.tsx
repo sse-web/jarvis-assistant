@@ -86,6 +86,8 @@ export default function App() {
       setHeard('');
       setReply('');
       await RNFS.writeFile(HISTORY, JSON.stringify(turnsRef.current), 'utf8');
+      setStatus('Speaking… (tap here to stop)');
+      await NativeModules.Voice.speak(response);
       setStatus('Tap Speak');
     } catch (e) {
       setStatus(String(e));
@@ -180,7 +182,7 @@ export default function App() {
         {!!heard && <Text style={s.text}>{`${name}: ${heard}`}</Text>}
         {!!reply && <Text style={s.text}>{`Response: ${reply}`}</Text>}
       </ScrollView>
-      <Text style={s.status}>{status}</Text>
+      <Text style={s.status} onPress={() => NativeModules.Voice.stop()}>{status}</Text>
       <Pressable style={s.button} onPress={toggle} disabled={busy}>
         <Text style={s.label}>{listening ? 'Stop' : 'Speak'}</Text>
       </Pressable>

@@ -28,6 +28,13 @@ jobs:
           mkdir -p ~/.android
           test -f ~/.android/debug.keystore || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug"
       - run: npm install
+      - name: Add Kokoro voice
+        run: |
+          base=https://github.com/k2-fsa/sherpa-onnx/releases/download
+          mkdir -p android/app/libs android/app/src/main/assets
+          curl -fL --retry 3 -o android/app/libs/sherpa-onnx.aar $base/v1.12.40/sherpa-onnx-1.12.40.aar
+          curl -fL --retry 3 $base/tts-models/kokoro-int8-en-v0_19.tar.bz2 | tar -xj -C android/app/src/main/assets
+          mv android/app/src/main/assets/kokoro-int8-en-v0_19 android/app/src/main/assets/kokoro
       - name: Build APK
         working-directory: android
         run: gradle assembleRelease
