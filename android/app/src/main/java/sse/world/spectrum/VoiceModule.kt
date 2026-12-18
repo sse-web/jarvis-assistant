@@ -15,6 +15,7 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
     private val maker = Executors.newSingleThreadExecutor()
     private val player = Executors.newSingleThreadExecutor()
     private var tts: OfflineTts? = null
+    private var ttsLang = ""
     @Volatile private var stopped = false
     override fun getName() = "Voice"
 
@@ -27,15 +28,27 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
         } else children.forEach { copy("$asset/$it", File(out, it)) }
     }
 
-    private fun load(): OfflineTts {
-        tts?.let { return it }
-        val dir = File(ctx.filesDir, "kokoro")
+    private fun folder(name: String): String {
+        val dir = File(ctx.filesDir, name)
         val ready = File(dir, ".ready")
-        if (!ready.exists()) { copy("kokoro", dir); ready.createNewFile() }
-        val p = dir.absolutePath
-        val kokoro = OfflineTtsKokoroModelConfig(
-            model = "$p/model.int8.onnx", voices = "$p/voices.bin",
-            tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data")
+        if (!ready.exists()) { copy(name, dir); ready.createNewFile() }
+        return dir.absolutePath
+    }
+
+    // Only one voice model stays in memory: English (fast) or Hindi (multi-language).
+    private fun load(lang: String): OfflineTts {
+        if (tts != null && ttsLang == lang) return tts!!
+        tts?.release(); tts = null
+        val kokoro = if (lang == "hi") {
+            val p = folder("kokoro-hi")
+            OfflineTtsKokoroModelConfig(model = "$p/model.onnx", voices = "$p/voices.bin",
+                tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data", lang = "hi")
+        } else {
+            val p = folder("kokoro")
+            OfflineTtsKokoroModelConfig(model = "$p/model.int8.onnx", voices = "$p/voices.bin",
+                tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data")
+        }
+        ttsLang = lang
         return OfflineTts(config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(kokoro = kokoro, numThreads = 4))).also { tts = it }
     }
@@ -56,19 +69,20 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
     }
 
     @ReactMethod
-    fun warmup() { maker.execute { try { load() } catch (_: Throwable) {} } }
+    fun warmup(lang: String) { maker.execute { try { load(lang) } catch (_: Throwable) {} } }
 
     // One thread makes the next sentence while another plays the current one.
     @ReactMethod
-    fun speak(text: String, promise: Promise) {
+    fun speak(text: String, lang: String, promise: Promise) {
         stopped = false
         maker.execute {
             try {
-                val engine = load()
-                for (part in text.split(Regex("(?<=[.!?,;:])\\s+"))) {
+                val engine = load(lang)
+                val sid = if (lang == "hi") 33 else 9 // hm_omega, bm_george
+                for (part in text.split(Regex("(?<=[.!?,;:\u0964])\\s+"))) {
                     if (stopped) break
                     if (part.isBlank()) continue
-                    val audio = engine.generate(text = part, sid = 9, speed = 1.1f)
+                    val audio = engine.generate(text = part, sid = sid, speed = 1.05f)
                     if (audio.samples.isNotEmpty()) player.execute { if (!stopped) play(audio.samples, audio.sampleRate) }
                 }
                 player.execute { promise.resolve(null) }

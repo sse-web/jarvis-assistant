@@ -49,6 +49,12 @@ jobs:
           echo "SPECTRUM :2.0 #0.25 @SPECTRUM" > words.txt
           sherpa-onnx-cli text2token --tokens $m/tokens.txt --tokens-type bpe --bpe-model $m/bpe.model words.txt $out/keywords.txt
           cat $out/keywords.txt
+          # Hindi voice (multi-language Kokoro)
+          curl -fL --retry 3 $base/tts-models/kokoro-multi-lang-v1_0.tar.bz2 | tar -xj
+          hi=android/app/src/main/assets/kokoro-hi; mkdir -p $hi
+          cp -r kokoro-multi-lang-v1_0/{model.onnx,voices.bin,tokens.txt,espeak-ng-data} $hi/
+          # 3D city
+          cp node_modules/three/build/three.min.js android/app/src/main/assets/three.min.js
       - name: Prepare release key
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then

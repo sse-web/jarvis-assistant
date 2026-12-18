@@ -1,5 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import {Pressable, ScrollView, Text, TextInput, View} from 'react-native';
+import {WebView} from 'react-native-webview';
 import {Client, daysQuiet, loadClients} from '../services/clients';
 
 export default function City({ask}: {ask: (q: string) => void}) {
@@ -8,6 +9,7 @@ export default function City({ask}: {ask: (q: string) => void}) {
   const [review, setReview] = useState('');
   useEffect(() => {loadClients().then(setClients);}, []);
   const white = {color: '#f1f5f9', marginVertical: 6};
+  const data = JSON.stringify(clients.map(c => ({name: c.name, notes: c.notes.length, days: daysQuiet(c)})));
   const button = (label: string, press: () => void) => (
     <Pressable onPress={press} style={{backgroundColor: '#3730a3', borderRadius: 16, padding: 12, marginVertical: 4}}>
       <Text style={{color: '#fff', textAlign: 'center'}}>{label}</Text>
@@ -16,15 +18,21 @@ export default function City({ask}: {ask: (q: string) => void}) {
   return (
     <ScrollView>
       <Text style={[white, {fontSize: 24}]}>Client city</Text>
-      <Text style={white}>{clients.length ? 'Cyan: recent · Amber: cooling · Red: quiet' : 'Say “Add client Luna Bakery”.'}</Text>
-      <View style={{flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 8}}>
-        {clients.map(c => (
-          <Pressable key={c.name} onPress={() => setPicked(c)} style={{width: 60, alignItems: 'center'}}>
-            <View style={{width: 34, height: 40 + Math.min(c.notes.length, 10) * 12, borderRadius: 6,
-              backgroundColor: daysQuiet(c) > 30 ? '#b91c1c' : daysQuiet(c) > 7 ? '#f59e0b' : '#22d3ee'}} />
-            <Text numberOfLines={1} style={{color: '#94a3b8', fontSize: 11}}>{c.name}</Text>
-          </Pressable>
-        ))}
+      <Text style={white}>{clients.length ? 'Cyan: recent · Amber: cooling · Red: quiet · Taller: more notes' : 'Say “Add client Luna Bakery”.'}</Text>
+      <View style={{height: 320, borderRadius: 18, overflow: 'hidden'}}>
+        <WebView
+          source={{uri: 'file:///android_asset/city.html'}}
+          originWhitelist={['*']}
+          javaScriptEnabled
+          allowFileAccess
+          allowFileAccessFromFileURLs
+          allowUniversalAccessFromFileURLs
+          style={{backgroundColor: '#050914'}}
+          onLoadEnd={() => {}}
+          injectedJavaScript={`setTimeout(function(){window.setClients(${data});},300);true;`}
+          key={data}
+          onMessage={e => setPicked(clients.find(c => c.name === e.nativeEvent.data) ?? null)}
+        />
       </View>
       {picked && (
         <View>

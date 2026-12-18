@@ -42,6 +42,9 @@ export default function App() {
       <StatusBar barStyle="light-content" backgroundColor="#0b1026" />
       <View style={s.row}>
         <Text style={s.logo}>SPECTRUM</Text>
+        <Pressable style={s.chip} onPress={() => a.phase === 'idle' && a.toggleLang()}>
+          <Text style={s.small}>{a.lang === 'hi' ? 'हिंदी' : 'EN'}</Text>
+        </Pressable>
         <Pressable style={[s.chip, a.wake && s.on]} onPress={a.toggleWake}>
           <Text style={s.small}>{a.wake ? '● Wake word on' : '○ Wake word off'}</Text>
         </Pressable>

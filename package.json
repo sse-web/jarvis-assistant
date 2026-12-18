@@ -11,6 +11,8 @@
     "react-native": "0.76.9",
     "llama.rn": "0.12.4",
     "react-native-fs": "2.20.0",
+    "react-native-webview": "13.12.5",
+    "three": "0.149.0",
     "whisper.rn": "0.4.3"
   },
   "devDependencies": {

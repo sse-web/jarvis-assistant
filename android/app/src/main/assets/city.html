@@ -1,0 +1,56 @@
+<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;height:100%;background:#050914;overflow:hidden}#hud{position:absolute;left:10px;top:8px;color:#e2e8f0;font:14px sans-serif}</style></head>
+<body><div id="hud">Drag to turn · pinch to zoom · tap a tower</div>
+<script src="three.min.js"></script>
+<script>
+const scene = new THREE.Scene(), renderer = new THREE.WebGLRenderer({antialias: true});
+renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(devicePixelRatio);
+document.body.appendChild(renderer.domElement);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
+scene.add(new THREE.AmbientLight(0x8899bb, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 0.9); sun.position.set(6, 12, 8); scene.add(sun);
+const grid = new THREE.GridHelper(40, 40, 0x1e3a5f, 0x0f1f33); scene.add(grid);
+let towers = [], angle = 0.8, zoom = 14, tilt = 0.7, drag = null, idle = true;
+
+window.setClients = list => {
+  towers.forEach(t => scene.remove(t)); towers = [];
+  const cols = Math.ceil(Math.sqrt(list.length || 1));
+  list.forEach((c, i) => {
+    const h = 0.8 + Math.min(c.notes, 10) * 0.6 + (c.days < 8 ? 1.2 : 0);
+    const color = c.days > 30 ? 0xb91c1c : c.days > 7 ? 0xf59e0b : 0x22d3ee;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(1.1, h, 1.1),
+      new THREE.MeshStandardMaterial({color, emissive: color, emissiveIntensity: 0.25}));
+    m.position.set((i % cols - (cols - 1) / 2) * 1.8, h / 2, (Math.floor(i / cols) - (cols - 1) / 2) * 1.8);
+    m.userData = c; scene.add(m); towers.push(m);
+  });
+  zoom = 8 + cols * 2.2;
+};
+
+function frame() {
+  if (idle) angle += 0.004;
+  camera.position.set(Math.sin(angle) * zoom, zoom * tilt, Math.cos(angle) * zoom);
+  camera.lookAt(0, 1, 0); renderer.render(scene, camera); requestAnimationFrame(frame);
+}
+frame();
+
+const pts = e => [...e.touches].map(t => [t.clientX, t.clientY]);
+addEventListener('touchstart', e => { idle = false; drag = pts(e); moved = 0; });
+let moved = 0;
+addEventListener('touchmove', e => {
+  const now = pts(e); if (!drag) return;
+  if (now.length === 2 && drag.length === 2) {
+    const d = (a) => Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]);
+    zoom = Math.min(40, Math.max(5, zoom * d(drag) / d(now)));
+  } else { angle -= (now[0][0] - drag[0][0]) * 0.008; tilt = Math.min(1.6, Math.max(0.25, tilt + (now[0][1] - drag[0][1]) * 0.004)); }
+  moved += Math.abs(now[0][0] - drag[0][0]) + Math.abs(now[0][1] - drag[0][1]); drag = now;
+});
+addEventListener('touchend', e => {
+  if (moved > 8 || !e.changedTouches.length) return;
+  const t = e.changedTouches[0], ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2(t.clientX / innerWidth * 2 - 1, -(t.clientY / innerHeight) * 2 + 1), camera);
+  const hit = ray.intersectObjects(towers)[0]; if (!hit) return;
+  const c = hit.object.userData;
+  document.getElementById('hud').textContent = c.name + ' · ' + c.notes + ' notes · quiet ' + c.days + ' days';
+  window.ReactNativeWebView && window.ReactNativeWebView.postMessage(c.name);
+});
+</script></body></html>

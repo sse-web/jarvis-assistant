@@ -34,7 +34,8 @@ class SpeechModule(private val ctx: ReactApplicationContext) : ReactContextBaseJ
     private fun fail(code: Int) {
         when (code) {
             6, 7 -> send("final", "")
-            12, 13 -> if (lang != "en-US") { lang = "en-US"; ui.postDelayed({ begin() }, 200) }
+            12, 13 -> if (lang == "hi-IN") send("error", "Hindi offline speech is not installed. Download it in Google speech settings.")
+                      else if (lang != "en-US") { lang = "en-US"; ui.postDelayed({ begin() }, 200) }
                       else send("error", "Offline English speech is not installed on this phone.")
             9 -> send("error", "Microphone permission is needed.")
             else -> if (retries++ < 2) ui.postDelayed({ begin() }, 450)
@@ -70,7 +71,7 @@ class SpeechModule(private val ctx: ReactApplicationContext) : ReactContextBaseJ
     }
 
     @ReactMethod
-    fun start() { retries = 0; ui.post { begin() } }
+    fun start(code: String) { retries = 0; lang = code; ui.post { begin() } }
 
     @ReactMethod
     fun stop() { ui.post { recognizer?.stopListening() } }

@@ -11,6 +11,7 @@ const DIR = RNFS.DocumentDirectoryPath;
 const BRAIN = 'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf';
 const FILE = `${DIR}/Qwen3.5-0.8B-Q4_K_M.gguf`;
 export type Turn = {caller: string; said: string; response: string};
+export type Lang = 'en' | 'hi';
 export type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 
 export function useAssistant() {
@@ -19,6 +20,8 @@ export function useAssistant() {
   const nameRef = useRef('User');
   const phaseRef = useRef<Phase>('idle');
   const muted = useRef(false);
+  const langRef = useRef<Lang>('en');
+  const [lang, setLangState] = useState<Lang>('en');
   const [turns, setTurns] = useState<Turn[]>([]);
   const [name, setNameState] = useState('User');
   const [phase, setPhaseState] = useState<Phase>('idle');
@@ -32,6 +35,14 @@ export function useAssistant() {
     setPhase('idle');
     setNote(message);
     Wake.resume();
+  };
+  const toggleLang = () => {
+    const next: Lang = langRef.current === 'en' ? 'hi' : 'en';
+    langRef.current = next;
+    setLangState(next);
+    RNFS.writeFile(`${DIR}/lang.txt`, next, 'utf8');
+    Voice.warmup(next);
+    setNote(next === 'hi' ? 'हिंदी चालू. Tap the orb.' : 'English on. Tap the orb.');
   };
   const setName = (v: string) => {
     nameRef.current = v;
@@ -62,7 +73,7 @@ export function useAssistant() {
     const res = await llama.current.completion(
       {
         messages: [
-          {role: 'system', content: `You are Spectrum, a warm, sharp voice assistant for ${nameRef.current}. Now: ${new Date().toString()}. Reply in one or two short plain sentences. Say so if you don't know. Never claim you did an action. ${memory}`},
+          {role: 'system', content: `You are Spectrum, a warm, sharp voice assistant for ${nameRef.current}. Now: ${new Date().toString()}. ${langRef.current === 'hi' ? 'Always reply in simple Hindi written in Devanagari script.' : ''} Reply in one or two short plain sentences. Say so if you don't know. Never claim you did an action. ${memory}`},
           ...turnsRef.current.slice(-3).flatMap(t => [{role: 'user', content: t.said}, {role: 'assistant', content: t.response}]),
           {role: 'user', content: said},
         ],
@@ -73,7 +84,7 @@ export function useAssistant() {
         out += d.token;
         setReply(out);
         // Speak each finished sentence without waiting for the whole answer.
-        const m = out.slice(spoken).match(/^(.+?[.!?,;:])\s/s);
+        const m = out.slice(spoken).match(/^(.+?[.!?,;:।])\s/s);
         if (m && m[1].split(/\s+/).length >= 4) {
           speak(m[1]);
           spoken += m[0].length;
@@ -91,8 +102,8 @@ export function useAssistant() {
     setPhase('thinking');
     setHeard(said);
     let queue: Promise<unknown> = Promise.resolve();
-    const speak = (s: string) => {
-      if (s.trim() && !muted.current) queue = Voice.speak(s.trim()).catch(() => {});
+    const speak = (s: string, l: Lang = langRef.current) => {
+      if (s.trim() && !muted.current) queue = Voice.speak(s.trim(), l).catch(() => {});
     };
     try {
       const name = said.match(/^(?:my name is|call me) (\w+)/i);
@@ -101,7 +112,7 @@ export function useAssistant() {
       let response = (await handleMemory(said)) ?? (await runCommand(said));
       if (response) {
         if (response.startsWith('✓ ')) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        else speak(response);
+        else speak(response, 'en');
       } else response = await think(said, speak);
       turnsRef.current = [...turnsRef.current, {caller: nameRef.current, said, response}];
       setTurns(turnsRef.current);
@@ -130,8 +141,8 @@ export function useAssistant() {
     setPhase('listening');
     setHeard('');
     setNote('Listening…');
-    if (fromWake) await Voice.speak('Yes?').catch(() => {});
-    LiveSpeech.start();
+    if (fromWake) await Voice.speak(langRef.current === 'hi' ? 'हाँ?' : 'Yes?', langRef.current).catch(() => {});
+    LiveSpeech.start(langRef.current === 'hi' ? 'hi-IN' : 'en-IN');
   }
 
   function press() {
@@ -156,7 +167,7 @@ export function useAssistant() {
   useEffect(() => {
     RNFS.readFile(`${DIR}/history.json`, 'utf8').then(t => {turnsRef.current = JSON.parse(t); setTurns(turnsRef.current);}).catch(() => {});
     RNFS.readFile(`${DIR}/name.txt`, 'utf8').then(v => {nameRef.current = v; setNameState(v);}).catch(() => {});
-    Voice.warmup();
+    RNFS.readFile(`${DIR}/lang.txt`, 'utf8').then(l => {langRef.current = l === 'hi' ? 'hi' : 'en'; setLangState(langRef.current);}).catch(() => {}).then(() => Voice.warmup(langRef.current));
     ensureBrain().then(() => llama.current?.completion({messages: [{role: 'user', content: 'hi'}], n_predict: 1, jinja: true, enable_thinking: false})).then(() => setNote('Tap the orb to speak')).catch(e => setNote(String(e)));
     const sub = DeviceEventEmitter.addListener('speech', e => {
       if (e.type === 'wake') listen(true);
@@ -167,5 +178,5 @@ export function useAssistant() {
     return () => sub.remove();
   }, []);
 
-  return {turns, name, setName, phase, heard, reply, note, wake, toggleWake, press, ask};
+  return {turns, name, setName, phase, heard, reply, note, wake, toggleWake, lang, toggleLang, press, ask};
 }
