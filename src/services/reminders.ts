@@ -55,3 +55,13 @@ export async function handleReminder(said: string): Promise<string | null> {
   await RNFS.writeFile(FILE, JSON.stringify([...items, item]), 'utf8');
   return `✓ Done. ${title}, ${fmt(item.at)}${item.daily ? ', every day' : ''}.`;
 }
+
+const raw = (): Promise<Item[]> => RNFS.readFile(FILE, 'utf8').then(JSON.parse).catch(() => []);
+export async function removeReminder(id: number) {
+  NativeModules.Reminder.cancel(id);
+  await RNFS.writeFile(FILE, JSON.stringify((await raw()).filter(i => i.id !== id)), 'utf8');
+}
+export async function wipeReminders() {
+  (await raw()).forEach(i => NativeModules.Reminder.cancel(i.id));
+  await RNFS.writeFile(FILE, '[]', 'utf8');
+}

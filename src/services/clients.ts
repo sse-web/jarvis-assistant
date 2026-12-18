@@ -4,8 +4,18 @@ import {handleReminder, load} from './reminders';
 const FILE = `${RNFS.DocumentDirectoryPath}/clients.json`;
 export type Client = {name: string; notes: string[]; last: number};
 export const loadClients = (): Promise<Client[]> => RNFS.readFile(FILE, 'utf8').then(JSON.parse).catch(() => []);
-const save = (c: Client[]) => RNFS.writeFile(FILE, JSON.stringify(c), 'utf8');
+export const saveClients = (c: Client[]) => RNFS.writeFile(FILE, JSON.stringify(c), 'utf8');
+export const wipeClients = () => saveClients([]);
 export const daysQuiet = (c: Client) => Math.floor((Date.now() - c.last) / 86400000);
+const title = (n: string) => n.trim().replace(/\b\w/g, ch => ch.toUpperCase());
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+export async function addClients(names: string[]) {
+  const clients = await loadClients();
+  const added = names.map(title).filter(n => n && !clients.some(c => same(c.name, n)));
+  await saveClients([...clients, ...added.map(name => ({name, notes: [], last: Date.now()}))]);
+  return added;
+}
 
 async function freeSlots(day: Date) {
   const items = await load();
@@ -17,26 +27,31 @@ async function freeSlots(day: Date) {
 const clock = (h: number) => `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`;
 
 export async function handleClient(said: string): Promise<string | null> {
-  const t = said.toLowerCase().replace(/([ap])\.m\.?/g, '$1m').replace(/[.?!]+$/, '');
+  const raw = said.trim().replace(/[.!?]+$/, '');
+  const t = raw.toLowerCase().replace(/([ap])\.m\.?/g, '$1m');
   const clients = await loadClients();
-  const find = (n: string) => clients.find(c => c.name === n.trim());
+  const find = (n: string) => clients.find(c => same(c.name, n));
   let m;
-  if ((m = t.match(/^add (?:a )?client (.+)/))) {
-    if (find(m[1])) return `${m[1]} is already a client.`;
-    await save([...clients, {name: m[1], notes: [], last: Date.now()}]);
-    return `✓ Added ${m[1]}.`;
+  // "add client Ravi", "add new clients Ravi, Sita and Arjun", "add Ravi as a client"
+  m = raw.match(/^(?:please )?(?:add|create|register|new)(?: a| an| the)?(?: new)? clients?(?: named| called| name)? (.+)$/i)
+    ?? raw.match(/^(?:please )?add (.+?) (?:as|to)(?: a| my)?(?: new)? clients?(?: list)?$/i);
+  if (m) {
+    const names = m[1].split(/\s*(?:,|\band\b)\s*/i);
+    const added = await addClients(names);
+    return added.length ? `✓ Added ${added.join(', ')}.` : 'They are already clients.';
   }
+  if (/^(please )?(add|new|create)\b.*\bclients?\b/i.test(raw)) return 'Say it like this: add client, then the name.';
   if ((m = t.match(/^(?:add )?(?:a )?note (?:for|to) (.+?)(?: that|:|,) (.+)/))) {
     const c = find(m[1]);
     if (!c) return `I don't have a client called ${m[1]}.`;
     c.notes.push(m[2]);
     c.last = Date.now();
-    await save(clients);
+    await saveClients(clients);
     return '✓ Note saved.';
   }
   if ((m = t.match(/^(?:i )?contacted (.+)/)) && find(m[1])) {
     find(m[1])!.last = Date.now();
-    await save(clients);
+    await saveClients(clients);
     return '✓ Marked as contacted today.';
   }
   if (/quiet clients|who.*gone quiet/.test(t)) {

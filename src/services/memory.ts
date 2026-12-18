@@ -12,11 +12,7 @@ export async function remember(fact: string) {
   if (!all.includes(fact)) await save([...all, fact]);
 }
 
-// Quietly keeps personal statements so that Qwen can use them later.
-export async function learn(said: string) {
-  const t = said.trim().replace(/[.!?]+$/, '');
-  if (/^(i (like|love|prefer|hate|study|work|live|am)\b|my .{2,30} (is|are) ).{3,}/i.test(t)) await remember(t);
-}
+export const wipeMemory = () => save([]);
 
 export async function handleMemory(said: string): Promise<string | null> {
   const t = said.toLowerCase().replace(/[.!?]+$/, '').trim();
@@ -37,7 +33,7 @@ export async function handleMemory(said: string): Promise<string | null> {
 }
 
 // Facts about the user, plus the past conversations that best match the question.
-export async function recall(query: string, turns: Turn[]) {
+export async function recall(query: string, turns: Turn[], usePast = true) {
   const facts = (await load()).slice(-10);
   const q = words(query);
   const hits = turns.slice(0, -2)
@@ -45,7 +41,7 @@ export async function recall(query: string, turns: Turn[]) {
       const w = words(`${t.said} ${t.response}`);
       return {t, score: [...q].filter(x => w.has(x)).length, i};
     })
-    .filter(h => h.score > 0)
+    .filter(h => usePast && h.score >= 2)
     .sort((a, b) => b.score - a.score || b.i - a.i)
     .slice(0, 3);
   let out = '';

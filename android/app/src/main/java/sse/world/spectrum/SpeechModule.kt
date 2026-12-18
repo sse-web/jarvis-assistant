@@ -74,7 +74,7 @@ class SpeechModule(private val ctx: ReactApplicationContext) : ReactContextBaseJ
     fun start(code: String) { retries = 0; lang = code; ui.post { begin() } }
 
     @ReactMethod
-    fun stop() { ui.post { recognizer?.stopListening() } }
+    fun stop() { ui.post { try { recognizer?.stopListening() } catch (_: Exception) {} } }
 }
 
 class SpeechPackage : ReactPackage {

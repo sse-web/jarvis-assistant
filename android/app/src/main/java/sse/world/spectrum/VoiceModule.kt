@@ -3,23 +3,26 @@ package sse.world.spectrum
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import com.facebook.react.bridge.Promise
-import com.facebook.react.bridge.ReactApplicationContext
-import com.facebook.react.bridge.ReactContextBaseJavaModule
-import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.*
 import com.k2fsa.sherpa.onnx.*
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 
 class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJavaModule(ctx) {
+    private class Chunk(val epoch: Int, val samples: FloatArray?, val promise: Promise?)
+
     private val maker = Executors.newSingleThreadExecutor()
-    private val player = Executors.newSingleThreadExecutor()
+    private val queue = LinkedBlockingQueue<Chunk>()
     private var tts: OfflineTts? = null
-    private var ttsLang = ""
-    @Volatile private var stopped = false
+    private var ttsKey = ""
+    @Volatile private var epoch = 0
+    @Volatile private var track: AudioTrack? = null
+    @Volatile private var written = 0L
     override fun getName() = "Voice"
 
-    // Kokoro reads real files, so copy them out of the APK on first use.
+    init { Thread { player() }.apply { isDaemon = true; start() } }
+
     private fun copy(asset: String, out: File) {
         val children = ctx.assets.list(asset) ?: emptyArray()
         if (children.isEmpty()) {
@@ -35,9 +38,10 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
         return dir.absolutePath
     }
 
-    // Only one voice model stays in memory: English (fast) or Hindi (multi-language).
-    private fun load(lang: String): OfflineTts {
-        if (tts != null && ttsLang == lang) return tts!!
+    // One voice model stays in memory: English (fast) or Hindi (multi-language).
+    private fun load(lang: String, threads: Int): OfflineTts {
+        val key = "$lang$threads"
+        if (tts != null && ttsKey == key) return tts!!
         tts?.release(); tts = null
         val kokoro = if (lang == "hi") {
             val p = folder("kokoro-hi")
@@ -48,44 +52,63 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
             OfflineTtsKokoroModelConfig(model = "$p/model.int8.onnx", voices = "$p/voices.bin",
                 tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data")
         }
-        ttsLang = lang
+        ttsKey = key
         return OfflineTts(config = OfflineTtsConfig(
-            model = OfflineTtsModelConfig(kokoro = kokoro, numThreads = 4))).also { tts = it }
+            model = OfflineTtsModelConfig(kokoro = kokoro, numThreads = threads))).also { tts = it }
     }
 
-    private fun play(samples: FloatArray, rate: Int) {
-        val track = AudioTrack.Builder()
+    private fun makeTrack(): AudioTrack {
+        val buffer = AudioTrack.getMinBufferSize(24000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
+        return AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-            .setBufferSizeInBytes(samples.size * 4)
-            .setTransferMode(AudioTrack.MODE_STATIC).build()
-        track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-        track.play()
-        val end = System.currentTimeMillis() + samples.size * 1000L / rate + 150
-        while (!stopped && System.currentTimeMillis() < end) Thread.sleep(50)
-        track.release()
+                .setSampleRate(24000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+            .setBufferSizeInBytes(buffer * 4).setTransferMode(AudioTrack.MODE_STREAM).build()
+    }
+
+    // One open audio stream plays every sentence back to back, so no gaps between chunks.
+    private fun player() {
+        while (true) {
+            val c = queue.take()
+            try {
+                if (c.epoch != epoch) { c.promise?.resolve(null); continue }
+                val s = c.samples
+                if (s != null) {
+                    val t = track ?: makeTrack().also { track = it }
+                    if (t.playState != AudioTrack.PLAYSTATE_PLAYING) t.play()
+                    t.write(s, 0, s.size, AudioTrack.WRITE_BLOCKING)
+                    written += s.size
+                } else {
+                    val t = track
+                    while (t != null && c.epoch == epoch && t.playbackHeadPosition < written) Thread.sleep(30)
+                    c.promise?.resolve(null)
+                }
+            } catch (_: Throwable) { c.promise?.resolve(null) }
+        }
     }
 
     @ReactMethod
-    fun warmup(lang: String) { maker.execute { try { load(lang) } catch (_: Throwable) {} } }
+    fun warmup(opts: ReadableMap) {
+        maker.execute { try { load(opts.getString("lang") ?: "en", opts.getInt("threads")) } catch (_: Throwable) {} }
+    }
 
-    // One thread makes the next sentence while another plays the current one.
     @ReactMethod
-    fun speak(text: String, lang: String, promise: Promise) {
-        stopped = false
+    fun speak(text: String, opts: ReadableMap, promise: Promise) {
+        val mine = epoch
         maker.execute {
             try {
-                val engine = load(lang)
-                val sid = if (lang == "hi") 33 else 9 // hm_omega, bm_george
+                if (mine != epoch) { promise.resolve(null); return@execute }
+                val engine = load(opts.getString("lang") ?: "en", opts.getInt("threads"))
+                val sid = opts.getInt("sid")
+                val speed = opts.getDouble("speed").toFloat()
                 for (part in text.split(Regex("(?<=[.!?,;:\u0964])\\s+"))) {
-                    if (stopped) break
+                    if (mine != epoch) break
                     if (part.isBlank()) continue
-                    val audio = engine.generate(text = part, sid = sid, speed = 1.05f)
-                    if (audio.samples.isNotEmpty()) player.execute { if (!stopped) play(audio.samples, audio.sampleRate) }
+                    val audio = engine.generate(text = part, sid = sid, speed = speed)
+                    if (audio.samples.isNotEmpty()) queue.put(Chunk(mine, audio.samples, null))
                 }
-                player.execute { promise.resolve(null) }
+                queue.put(Chunk(mine, null, promise))
             } catch (e: Throwable) {
                 promise.reject("voice", e.message, e)
             }
@@ -93,5 +116,13 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
     }
 
     @ReactMethod
-    fun stop() { stopped = true }
+    fun stop() {
+        epoch++
+        val pending = ArrayList<Chunk>()
+        queue.drainTo(pending)
+        pending.forEach { it.promise?.resolve(null) }
+        track?.let { try { it.pause(); it.flush(); it.release() } catch (_: Throwable) {} }
+        track = null
+        written = 0
+    }
 }

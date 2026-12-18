@@ -5,6 +5,7 @@ import {handleReminder} from './reminders';
 
 const TASKS = `${RNFS.DocumentDirectoryPath}/tasks.json`;
 export const loadTasks = (): Promise<string[]> => RNFS.readFile(TASKS, 'utf8').then(JSON.parse).catch(() => []);
+export const wipeTasks = () => RNFS.writeFile(TASKS, '[]', 'utf8');
 export const saveTasks = (t: string[]) => RNFS.writeFile(TASKS, JSON.stringify(t), 'utf8');
 
 const APPS: Record<string, string> = {
