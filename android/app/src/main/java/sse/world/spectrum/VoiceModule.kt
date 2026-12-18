@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
 import com.facebook.react.bridge.*
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.k2fsa.sherpa.onnx.*
 import java.io.File
 import java.util.concurrent.Executors
@@ -29,6 +30,16 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
 
     init {
         Thread { player() }.apply { isDaemon = true; start() }
+    }
+
+    private fun emitStatus(lang: String, status: String, progress: Int) {
+        if (!ctx.hasActiveReactInstance()) return
+        val map = Arguments.createMap()
+        map.putString("lang", lang)
+        map.putString("status", status)
+        map.putInt("progress", progress)
+        ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+            .emit("voiceStatus", map)
     }
 
     private fun audioManager() = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -62,21 +73,35 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
         }
     }
 
-    private fun copy(asset: String, out: File) {
+    private fun listAssetFiles(asset: String, out: MutableList<String>) {
         val children = ctx.assets.list(asset) ?: emptyArray()
         if (children.isEmpty()) {
-            out.parentFile?.mkdirs()
-            ctx.assets.open(asset).use { i -> out.outputStream().use { i.copyTo(it) } }
+            out.add(asset)
         } else {
-            children.forEach { copy("$asset/$it", File(out, it)) }
+            children.forEach { listAssetFiles("$asset/$it", out) }
         }
     }
 
-    private fun folder(name: String): String {
+    private fun folder(name: String, lang: String): String {
         val dir = File(ctx.filesDir, name)
         val ready = File(dir, ".ready")
         if (!ready.exists()) {
-            copy(name, dir)
+            emitStatus(lang, "extracting", 0)
+            val files = ArrayList<String>()
+            listAssetFiles(name, files)
+            val total = maxOf(files.size, 1)
+            var lastPct = -1
+            files.forEachIndexed { idx, assetPath ->
+                val rel = assetPath.removePrefix("$name/")
+                val outFile = if (rel == assetPath) File(dir, File(assetPath).name) else File(dir, rel)
+                outFile.parentFile?.mkdirs()
+                ctx.assets.open(assetPath).use { i -> outFile.outputStream().use { i.copyTo(it) } }
+                val pct = ((idx + 1) * 90) / total
+                if (pct != lastPct) {
+                    lastPct = pct
+                    emitStatus(lang, "extracting", pct)
+                }
+            }
             ready.createNewFile()
         }
         return dir.absolutePath
@@ -87,23 +112,32 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
         if (tts != null && ttsKey == key) return tts!!
         tts?.release()
         tts = null
-        val kokoro = if (lang == "hi") {
-            val p = folder("kokoro-hi")
-            OfflineTtsKokoroModelConfig(
-                model = "$p/model.onnx", voices = "$p/voices.bin",
-                tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data", lang = "hi"
-            )
-        } else {
-            val p = folder("kokoro")
-            OfflineTtsKokoroModelConfig(
-                model = "$p/model.int8.onnx", voices = "$p/voices.bin",
-                tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data"
-            )
+        try {
+            val kokoro = if (lang == "hi") {
+                val p = folder("kokoro-hi", lang)
+                emitStatus(lang, "loading", 92)
+                OfflineTtsKokoroModelConfig(
+                    model = "$p/model.onnx", voices = "$p/voices.bin",
+                    tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data", lang = "hi"
+                )
+            } else {
+                val p = folder("kokoro", lang)
+                emitStatus(lang, "loading", 92)
+                OfflineTtsKokoroModelConfig(
+                    model = "$p/model.int8.onnx", voices = "$p/voices.bin",
+                    tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data"
+                )
+            }
+            ttsKey = key
+            val engine = OfflineTts(
+                config = OfflineTtsConfig(model = OfflineTtsModelConfig(kokoro = kokoro, numThreads = threads))
+            ).also { tts = it }
+            emitStatus(lang, "ready", 100)
+            return engine
+        } catch (e: Throwable) {
+            emitStatus(lang, "error", 0)
+            throw e
         }
-        ttsKey = key
-        return OfflineTts(
-            config = OfflineTtsConfig(model = OfflineTtsModelConfig(kokoro = kokoro, numThreads = threads))
-        ).also { tts = it }
     }
 
     private fun makeTrack(): AudioTrack {
