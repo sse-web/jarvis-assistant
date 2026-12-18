@@ -2,6 +2,7 @@ import {Linking} from 'react-native';
 import RNFS from 'react-native-fs';
 import {acceptIncomingCall, toggleSpeakerphoneNotes} from './callNotes';
 import {handleClient} from './clients';
+import {clearStoredNotifications} from './notifications';
 import {handleReminder} from './reminders';
 
 const TASKS = `${RNFS.DocumentDirectoryPath}/tasks.json`;
@@ -26,6 +27,11 @@ const APPS: Record<string, string> = {
 // Instant commands. Returns null when Qwen should answer instead.
 export async function runCommand(said: string): Promise<string | null> {
   const t = said.toLowerCase().replace(/[.?!]+$/, '').trim();
+
+  // Notifications
+  if (/^clear (?:my )?notifications$/.test(t)) {
+    return clearStoredNotifications();
+  }
 
   // Call commands
   if (/^(?:answer|accept|pick up)(?: the)? call$/.test(t)) {
