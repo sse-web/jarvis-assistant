@@ -56,6 +56,11 @@ export default function App() {
             <Text style={s.title}>{greeting},</Text>
             <TextInput style={[s.title, s.flex]} value={a.name} onChangeText={a.setName} />
           </View>
+          {a.cont && (
+            <View style={[s.chip, s.on, {alignSelf: 'center'}]}>
+              <Text style={s.small}>● COMMAND MODE · say “end” to stop</Text>
+            </View>
+          )}
           <Orb phase={a.phase} onPress={a.press} />
           <Text style={s.note}>{a.heard || a.note}</Text>
           {!!(a.reply || a.turns.length) && card('SPECTRUM', a.reply || a.turns[a.turns.length - 1].response, 'last', () => setTab('Chat'))}

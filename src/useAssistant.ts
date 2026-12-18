@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {DeviceEventEmitter, NativeModules, PermissionsAndroid} from 'react-native';
 import * as Haptics from 'expo-haptics';
+import {activateKeepAwakeAsync, deactivateKeepAwake} from 'expo-keep-awake';
 import RNFS from 'react-native-fs';
 import {initLlama, LlamaContext} from 'llama.rn';
 import {handleMemory, learn, recall} from './services/memory';
@@ -11,6 +12,7 @@ const DIR = RNFS.DocumentDirectoryPath;
 const BRAIN = 'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf';
 const FILE = `${DIR}/Qwen3.5-0.8B-Q4_K_M.gguf`;
 export type Turn = {caller: string; said: string; response: string};
+const COMMAND_NOTE = 'Command mode · say “end” to stop';
 export type Lang = 'en' | 'hi';
 export type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 
@@ -20,6 +22,9 @@ export function useAssistant() {
   const nameRef = useRef('User');
   const phaseRef = useRef<Phase>('idle');
   const muted = useRef(false);
+  const contRef = useRef(false);
+  const idleCount = useRef(0);
+  const [cont, setCont] = useState(false);
   const langRef = useRef<Lang>('en');
   const [lang, setLangState] = useState<Lang>('en');
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -33,8 +38,31 @@ export function useAssistant() {
   const setPhase = (p: Phase) => {phaseRef.current = p; setPhaseState(p);};
   const finish = (message = 'Tap the orb to speak') => {
     setPhase('idle');
+    if (contRef.current) {
+      setNote(message.startsWith('Tap') ? COMMAND_NOTE : message);
+      setTimeout(() => contRef.current && phaseRef.current === 'idle' && listen(), 450);
+      return;
+    }
     setNote(message);
     Wake.resume();
+  };
+  // Command mode: after "Spectrum start" everything you say is handled, with no wake word.
+  const startCont = () => {
+    contRef.current = true;
+    idleCount.current = 0;
+    setCont(true);
+    activateKeepAwakeAsync();
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    Wake.pause();
+    setHeard('');
+    finish();
+  };
+  const stopCont = (message: string) => {
+    contRef.current = false;
+    setCont(false);
+    deactivateKeepAwake();
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    finish(message);
   };
   const toggleLang = () => {
     const next: Lang = langRef.current === 'en' ? 'hi' : 'en';
@@ -96,7 +124,14 @@ export function useAssistant() {
   }
 
   async function ask(said: string) {
-    if (!said) return finish('I heard nothing');
+    if (!said) {
+      if (contRef.current && ++idleCount.current >= 4) return stopCont('Command mode ended: no speech heard');
+      return finish(contRef.current ? COMMAND_NOTE : 'I heard nothing');
+    }
+    idleCount.current = 0;
+    const t = said.toLowerCase().replace(/[.,!?]/g, '').replace(/^(hey |ok |okay )?spectrum /, '').trim();
+    if (/^(start|begin)( command mode| commands| mode)?$/.test(t)) return startCont();
+    if (contRef.current && /^(end|stop|exit|quit)( command mode| commands| mode| listening)?$/.test(t)) return stopCont('Command mode ended');
     Wake.pause();
     muted.current = false;
     setPhase('thinking');
@@ -136,16 +171,20 @@ export function useAssistant() {
   async function listen(fromWake = false) {
     if (!(await allowMic())) return setNote('Microphone permission is needed');
     Wake.pause();
-    await new Promise(r => setTimeout(r, 350));
+    await new Promise(r => setTimeout(r, fromWake ? 150 : 350));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setPhase('listening');
     setHeard('');
     setNote('Listening…');
-    if (fromWake) await Voice.speak(langRef.current === 'hi' ? 'हाँ?' : 'Yes?', langRef.current).catch(() => {});
     LiveSpeech.start(langRef.current === 'hi' ? 'hi-IN' : 'en-IN');
   }
 
   function press() {
+    if (contRef.current) {
+      stopCont('Command mode ended');
+      if (phaseRef.current === 'listening') LiveSpeech.stop();
+      return;
+    }
     if (phaseRef.current === 'idle') listen();
     else if (phaseRef.current === 'listening') LiveSpeech.stop();
     else {
@@ -173,10 +212,15 @@ export function useAssistant() {
       if (e.type === 'wake') listen(true);
       if (e.type === 'partial') setHeard(e.text);
       if (e.type === 'final') ask(e.text.trim());
-      if (e.type === 'error') finish(e.text);
+      if (e.type === 'error') {
+        contRef.current = false;
+        setCont(false);
+        deactivateKeepAwake();
+        finish(e.text);
+      }
     });
     return () => sub.remove();
   }, []);
 
-  return {turns, name, setName, phase, heard, reply, note, wake, toggleWake, lang, toggleLang, press, ask};
+  return {turns, name, setName, phase, heard, reply, note, wake, toggleWake, cont, lang, toggleLang, press, ask};
 }
