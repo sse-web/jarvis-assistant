@@ -14,7 +14,7 @@ import {wipeReminders} from './services/reminders';
 import {getLiveWebContext, needsWebSearch} from './services/webSearch';
 import {DEFAULTS, LENGTH, loadSettings, PERSONAS, saveSettings, Settings} from './settings';
 
-const {Voice, Wake, LiveSpeech} = NativeModules;
+const {Voice, Wake, LiveSpeech, CallManager} = NativeModules;
 const DIR = RNFS.DocumentDirectoryPath;
 const BRAIN_URLS = [
   'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf',
@@ -38,6 +38,7 @@ export function useAssistant() {
   const phaseRef = useRef<Phase>('idle');
   const muted = useRef(false);
   const contRef = useRef(false);
+  const onCall = useRef(false);
   const idleCount = useRef(0);
   const askId = useRef(0);
   const bargeOn = useRef(false);
@@ -93,6 +94,20 @@ export function useAssistant() {
     if ('lang' in patch || 'voiceThreads' in patch) {
       downloadVoice(next.lang);
     }
+    if ('callNotes' in patch) {
+      if (patch.callNotes) {
+        const ok = await initCallMonitoring();
+        if (!ok) {
+          const reverted = {...setRef.current, callNotes: false};
+          setRef.current = reverted;
+          setSettingsState(reverted);
+          await saveSettings(reverted);
+        }
+      } else {
+        CallManager?.stopMonitoring?.();
+        onCall.current = false;
+      }
+    }
   };
 
   const setName = (v: string) => {
@@ -112,7 +127,7 @@ export function useAssistant() {
     }
     setNote(message);
     setTimeout(() => {
-      if (phaseRef.current === 'idle' && !contRef.current) Wake.resume();
+      if (phaseRef.current === 'idle' && !contRef.current && !onCall.current) Wake.resume();
     }, 250);
   };
 
@@ -192,7 +207,7 @@ export function useAssistant() {
       if (notif.context) extraContext += notif.context;
     }
 
-    if (needsWebSearch(said)) {
+    if (setRef.current.webLookups && needsWebSearch(said)) {
       setNote('Checking the web…');
       const web = await getLiveWebContext(said);
       if (web.offline) {
@@ -445,14 +460,13 @@ export function useAssistant() {
     loadSettings().then(s => {
       setRef.current = s;
       setSettingsState(s);
+      if (s.callNotes) initCallMonitoring();
       Voice.warmup(voice(s.lang));
       ensureBrain()
         .then(() => llama.current?.completion({messages: [{role: 'user', content: 'hi'}], n_predict: 1, jinja: true, enable_thinking: false}))
         .then(() => setNote(IDLE_NOTE))
         .catch((e: any) => setNote(e?.message || String(e)));
     });
-
-    initCallMonitoring();
 
     const voiceSub = DeviceEventEmitter.addListener('voiceStatus', e => {
       const langLabel = e.lang === 'hi' ? 'Hindi' : 'English';
@@ -479,9 +493,18 @@ export function useAssistant() {
       }
       if (e.type === 'final') {
         if (p === 'listening') ask(text, true);
-        else if (busy() && bargeOn.current && text && canBarge(text)) {
-          interrupt(text);
-          ask(text, true);
+        else if (busy() && bargeOn.current) {
+          if (text && canBarge(text)) {
+            interrupt(text);
+            ask(text, true);
+          } else if (!text) {
+            const activeId = askId.current;
+            setTimeout(() => {
+              if (askId.current === activeId && busy() && bargeOn.current) {
+                LiveSpeech.start(code());
+              }
+            }, 300);
+          }
         }
       }
       if (e.type === 'error') {
@@ -495,12 +518,15 @@ export function useAssistant() {
 
     const callSub = DeviceEventEmitter.addListener('call', async e => {
       if (e.state === 'ringing') {
+        onCall.current = true;
         Voice.stop();
         LiveSpeech.stop();
         setNote('Incoming call…');
       } else if (e.state === 'offhook') {
+        onCall.current = true;
         setNote('On call · mic paused');
       } else if (e.state === 'idle') {
+        onCall.current = false;
         setNote(IDLE_NOTE);
       } else if (e.state === 'recordingFound' && e.recordingPath) {
         await saveCallNote({

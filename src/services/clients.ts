@@ -1,5 +1,6 @@
 import RNFS from 'react-native-fs';
 import {handleReminder, load} from './reminders';
+import {getCalendarEventsForDay} from './schedule';
 
 const FILE = `${RNFS.DocumentDirectoryPath}/clients.json`;
 export type Client = {name: string; notes: string[]; last: number};
@@ -18,10 +19,14 @@ export async function addClients(names: string[]) {
 }
 
 async function freeSlots(day: Date) {
-  const items = await load();
+  const [items, events] = await Promise.all([load(), getCalendarEventsForDay(day, false)]);
   return [10, 11, 12, 14, 15, 16, 17].filter(h => {
-    const at = new Date(day).setHours(h, 0, 0, 0);
-    return at > Date.now() && !items.some(i => Math.abs(i.at - at) < 3600000);
+    const slotStart = new Date(day).setHours(h, 0, 0, 0);
+    const slotEnd = slotStart + 3600000;
+    if (slotStart <= Date.now()) return false;
+    const hasReminder = items.some(i => Math.abs(i.at - slotStart) < 3600000);
+    const hasEvent = events.some(e => !e.allDay && e.startMs < slotEnd && e.endMs > slotStart);
+    return !hasReminder && !hasEvent;
   });
 }
 const clock = (h: number) => `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`;
@@ -33,8 +38,9 @@ export async function handleClient(said: string): Promise<string | null> {
   const find = (n: string) => clients.find(c => same(c.name, n));
   let m;
   // "add client Ravi", "add new clients Ravi, Sita and Arjun", "add Ravi as a client"
-  m = raw.match(/^(?:please )?(?:add|create|register|new)(?: a| an| the)?(?: new)? clients?(?: named| called| name)? (.+)$/i)
-    ?? raw.match(/^(?:please )?add (.+?) (?:as|to)(?: a| my)?(?: new)? clients?(?: list)?$/i);
+  m =
+    raw.match(/^(?:please )?(?:add|create|register|new)(?: a| an| the)?(?: new)? clients?(?: named| called| name)? (.+)$/i) ??
+    raw.match(/^(?:please )?add (.+?) (?:as|to)(?: a| my)?(?: new)? clients?(?: list)?$/i);
   if (m) {
     const names = m[1].split(/\s*(?:,|\band\b)\s*/i);
     const added = await addClients(names);

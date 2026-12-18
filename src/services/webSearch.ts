@@ -1,7 +1,7 @@
 import {isOnline} from './net';
 
 const LIVE_RE =
-  /\b(weather|temperature|rain|forecast|news|latest|current|today'?s|score|price|stock|who is|what is|when is|live)\b/i;
+  /\b(weather|forecast|news|score|price|stock)\b|\b(search for|look up|google)\b/i;
 
 export function needsWebSearch(said: string): boolean {
   return LIVE_RE.test(said);
@@ -41,7 +41,7 @@ async function fetchInstantAnswer(query: string): Promise<string | null> {
 
   try {
     const clean = query
-      .replace(/^(who is|what is|tell me about|search for)\s+/i, '')
+      .replace(/^(search for|look up|google)\s+/i, '')
       .replace(/[?!.]+$/, '')
       .trim();
     const wikiRes = await fetch(
@@ -62,8 +62,7 @@ export async function getLiveWebContext(
     return {offline: true, context: null};
   }
 
-  // Check if it's a weather query
-  const weatherMatch = said.match(/\b(?:weather|temperature|forecast)(?:\s+in|\s+at|\s+for)?\s+([a-zA-Z\s]+)/i);
+  const weatherMatch = said.match(/\b(?:weather|forecast)(?:\s+in|\s+at|\s+for)?\s+([a-zA-Z\s]+)/i);
   if (weatherMatch) {
     const city = weatherMatch[1].replace(/\b(today|tomorrow|now|right now)\b/gi, '').trim();
     if (city) {
