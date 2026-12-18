@@ -4,6 +4,7 @@ import * as Haptics from 'expo-haptics';
 import {activateKeepAwakeAsync, deactivateKeepAwake} from 'expo-keep-awake';
 import RNFS from 'react-native-fs';
 import {initLlama, LlamaContext} from 'llama.rn';
+import {initCallMonitoring, saveCallNote} from './services/callNotes';
 import {handleMemory, recall, wipeMemory} from './services/memory';
 import {runCommand, wipeTasks} from './services/commands';
 import {wipeClients} from './services/clients';
@@ -92,7 +93,6 @@ export function useAssistant() {
       return;
     }
     setNote(message);
-    // Give SpeechRecognizer 200ms to fully release the mic before WakeService grabs it
     setTimeout(() => {
       if (phaseRef.current === 'idle' && !contRef.current) Wake.resume();
     }, 200);
@@ -251,7 +251,6 @@ export function useAssistant() {
     setPhase('thinking');
     setNote('Thinking…');
 
-    // Only keep mic open for barge-in if the user spoke AND interrupt mode is enabled
     bargeOn.current = fromVoice && setRef.current.interrupt;
     if (bargeOn.current) {
       setTimeout(() => id === askId.current && bargeOn.current && LiveSpeech.start(code()), 250);
@@ -335,7 +334,6 @@ export function useAssistant() {
   async function listen(fromWake = false) {
     if (!(await allowMic())) return setNote('Microphone permission is needed');
     Wake.pause();
-    // Wake.kt already releases AudioRecord before emitting "wake", so 120ms is plenty
     await new Promise(r => setTimeout(r, fromWake ? 120 : 250));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setPhase('listening');
@@ -386,6 +384,8 @@ export function useAssistant() {
         .catch(e => setNote(String(e)));
     });
 
+    initCallMonitoring();
+
     const sub = DeviceEventEmitter.addListener('speech', e => {
       if (e.type === 'wake') return listen(true);
       if (e.type === 'rms' && phaseRef.current === 'listening') {
@@ -413,7 +413,33 @@ export function useAssistant() {
         finish(e.text);
       }
     });
-    return () => sub.remove();
+
+    const callSub = DeviceEventEmitter.addListener('call', async e => {
+      if (e.state === 'ringing') {
+        Voice.stop();
+        LiveSpeech.stop();
+        setNote('Incoming call…');
+      } else if (e.state === 'offhook') {
+        setNote('On call · mic paused');
+      } else if (e.state === 'idle') {
+        setNote(IDLE_NOTE);
+      } else if (e.state === 'recordingFound' && e.recordingPath) {
+        await saveCallNote({
+          id: String(Date.now()),
+          date: new Date().toLocaleString('en-IN'),
+          source: 'recording',
+          recordingPath: e.recordingPath,
+          transcript: '',
+          summary: `Call recording saved: ${e.recordingPath.split('/').pop()}`,
+        });
+        setNote('Call recording detected & saved to notes');
+      }
+    });
+
+    return () => {
+      sub.remove();
+      callSub.remove();
+    };
   }, []);
 
   return {turns, name, setName, settings, update, phase, heard, reply, note, wake, toggleWake, cont, rms, press, ask, resetAll, clearChat};
