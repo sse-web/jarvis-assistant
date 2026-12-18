@@ -45,14 +45,23 @@ export function useAssistant() {
   const [note, setNote] = useState(IDLE_NOTE);
   const [wake, setWake] = useState(false);
   const [cont, setCont] = useState(false);
+  const [rms, setRms] = useState(0);
 
   const code = () => (setRef.current.lang === 'hi' ? 'hi-IN' : 'en-IN');
   const busy = () => phaseRef.current === 'thinking' || phaseRef.current === 'speaking';
-  const setPhase = (p: Phase) => {phaseRef.current = p; setPhaseState(p);};
+  const setPhase = (p: Phase) => {
+    phaseRef.current = p;
+    setPhaseState(p);
+    if (p !== 'listening') setRms(0);
+  };
   const voice = (lang = setRef.current.lang) => {
     const s = setRef.current;
-    return {lang, speed: s.speed, threads: s.voiceThreads,
-      sid: lang === 'hi' ? (s.female ? 31 : 33) : s.female ? 1 : 9};
+    return {
+      lang,
+      speed: s.speed,
+      threads: s.voiceThreads,
+      sid: lang === 'hi' ? (s.female ? 31 : 33) : s.female ? 1 : 9,
+    };
   };
 
   const update = async (patch: Partial<Settings>) => {
@@ -76,17 +85,19 @@ export function useAssistant() {
   const finish = (message = IDLE_NOTE) => {
     setPhase('idle');
     bargeOn.current = false;
+    LiveSpeech.stop();
     if (contRef.current) {
       setNote(message === IDLE_NOTE ? COMMAND_NOTE : message);
       setTimeout(() => contRef.current && phaseRef.current === 'idle' && listen(), 450);
       return;
     }
-    LiveSpeech.stop();
     setNote(message);
-    Wake.resume();
+    // Give SpeechRecognizer 200ms to fully release the mic before WakeService grabs it
+    setTimeout(() => {
+      if (phaseRef.current === 'idle' && !contRef.current) Wake.resume();
+    }, 200);
   };
 
-  // Command mode: after "Spectrum start", everything you say is handled with no wake word.
   const startCont = () => {
     contRef.current = true;
     idleCount.current = 0;
@@ -97,6 +108,7 @@ export function useAssistant() {
     setHeard('');
     finish();
   };
+
   const stopCont = (message: string) => {
     contRef.current = false;
     setCont(false);
@@ -109,7 +121,9 @@ export function useAssistant() {
     if (llama.current) return;
     if (!(await RNFS.exists(FILE))) {
       const res = await RNFS.downloadFile({
-        fromUrl: BRAIN, toFile: FILE + '.part', progressInterval: 500,
+        fromUrl: BRAIN,
+        toFile: FILE + '.part',
+        progressInterval: 500,
         progress: p => setNote(`Downloading brain ${Math.round((100 * p.bytesWritten) / p.contentLength)}%`),
       }).promise;
       if (res.statusCode !== 200) throw new Error(`Download failed (${res.statusCode})`);
@@ -120,7 +134,6 @@ export function useAssistant() {
     llama.current = await initLlama({model: FILE, n_ctx: 2048, n_threads: loadedThreads.current, n_batch: 256});
   }
 
-  // Qwen writes, Kokoro speaks the moment a few words are ready.
   async function think(said: string, id: number, speak: (s: string) => void) {
     await ensureBrain();
     const s = setRef.current;
@@ -132,15 +145,21 @@ export function useAssistant() {
     const res = await llama.current!.completion(
       {
         messages: [
-          {role: 'system', content:
-            `You are Spectrum, a personal assistant who talks like a real person: ${PERSONAS[s.persona]}. Use natural contractions and short sentences. ` +
-            `You are talking to ${nameRef.current}. Now: ${new Date().toString()}. ` +
-            `${s.lang === 'hi' ? 'Always reply in simple Hindi written in Devanagari script. ' : ''}` +
-            `Reply in one or two short plain sentences. If you don't know, say so. Never claim you did an action. ${memory}`},
+          {
+            role: 'system',
+            content:
+              `You are Spectrum, a personal assistant who talks like a real person: ${PERSONAS[s.persona]}. Use natural contractions and short sentences. ` +
+              `You are talking to ${nameRef.current}. Now: ${new Date().toString()}. ` +
+              `${s.lang === 'hi' ? 'Always reply in simple Hindi written in Devanagari script. ' : ''}` +
+              `Reply in one or two short plain sentences. If you don't know, say so. Never claim you did an action. ${memory}`,
+          },
           ...turnsRef.current.slice(-3).flatMap(t => [{role: 'user', content: t.said}, {role: 'assistant', content: t.response}]),
           {role: 'user', content: said},
         ],
-        jinja: true, enable_thinking: false, n_predict: LENGTH[s.length], temperature: 0.6,
+        jinja: true,
+        enable_thinking: false,
+        n_predict: LENGTH[s.length],
+        temperature: 0.6,
         stop: ['<|im_end|>', '<|endoftext|>'],
       },
       d => {
@@ -151,9 +170,13 @@ export function useAssistant() {
         const rest = out.slice(done);
         const m = rest.match(/^(.+?[.!?,;:\u0964])\s/s);
         if (m && count(m[1]) >= (first ? 3 : 4)) {
-          speak(m[1]); done += m[0].length; first = false;
+          speak(m[1]);
+          done += m[0].length;
+          first = false;
         } else if (/\s$/.test(rest) && count(rest) >= (first ? 7 : 14)) {
-          speak(rest); done = out.length; first = false;
+          speak(rest);
+          done = out.length;
+          first = false;
         }
       },
     );
@@ -171,8 +194,12 @@ export function useAssistant() {
   async function resetAll() {
     Voice.stop();
     await wipeReminders();
-    await Promise.all([wipeMemory(), wipeClients(), wipeTasks(),
-      ...['history.json', 'name.txt'].map(f => RNFS.unlink(`${DIR}/${f}`).catch(() => {}))]);
+    await Promise.all([
+      wipeMemory(),
+      wipeClients(),
+      wipeTasks(),
+      ...['history.json', 'name.txt'].map(f => RNFS.unlink(`${DIR}/${f}`).catch(() => {})),
+    ]);
     turnsRef.current = [];
     setTurns([]);
     setName('User');
@@ -188,7 +215,7 @@ export function useAssistant() {
     await RNFS.unlink(`${DIR}/history.json`).catch(() => {});
   }
 
-  async function ask(said: string) {
+  async function ask(said: string, fromVoice = false) {
     if (!said) {
       if (contRef.current && ++idleCount.current >= 4) return stopCont('Command mode ended: no speech heard');
       return finish(contRef.current ? COMMAND_NOTE : 'I heard nothing');
@@ -198,8 +225,11 @@ export function useAssistant() {
     muted.current = false;
     const t = said.toLowerCase().replace(/[.,!?]/g, '').replace(/^(hey |ok |okay )?spectrum /, '').trim();
     if (/^(start|begin)( command mode| commands| mode)?$/.test(t)) return startCont();
-    if (contRef.current && /^(end|stop|exit|quit)( command mode| commands| mode| listening)?$/.test(t)) return stopCont('Command mode ended');
+    if (contRef.current && /^(end|stop|exit|quit)( command mode| commands| mode| listening)?$/.test(t)) {
+      return stopCont('Command mode ended');
+    }
     Wake.pause();
+    LiveSpeech.stop();
     setHeard(said);
     if (pendingReset.current) {
       pendingReset.current = false;
@@ -217,35 +247,47 @@ export function useAssistant() {
       setHeard('');
       return say('This erases everything I know about you. Say confirm to continue.');
     }
+
     setPhase('thinking');
     setNote('Thinking…');
-    // Keep listening while thinking, so you can interrupt like in a real conversation.
-    bargeOn.current = true;
-    LiveSpeech.start(code());
+
+    // Only keep mic open for barge-in if the user spoke AND interrupt mode is enabled
+    bargeOn.current = fromVoice && setRef.current.interrupt;
+    if (bargeOn.current) {
+      setTimeout(() => id === askId.current && bargeOn.current && LiveSpeech.start(code()), 250);
+    }
+
     let queue: Promise<unknown> = Promise.resolve();
     const speak = (s: string, l = setRef.current.lang) => {
       if (!s.trim() || muted.current || id !== askId.current) return;
       if (phaseRef.current === 'thinking') {
         setPhase('speaking');
-        if (!setRef.current.interrupt) {bargeOn.current = false; LiveSpeech.stop();}
+        if (!setRef.current.interrupt) {
+          bargeOn.current = false;
+          LiveSpeech.stop();
+        }
       }
       queue = Voice.speak(s.trim(), voice(l)).catch(() => {});
     };
-    const name = said.match(/^(?:my name is|call me) (\w+)/i);
-    if (name) setName(name[1][0].toUpperCase() + name[1].slice(1));
+
+    const matchedName = said.match(/^(?:my name is|call me) (\w+)/i);
+    if (matchedName) setName(matchedName[1][0].toUpperCase() + matchedName[1].slice(1));
+
     try {
       let response = (await handleMemory(said)) ?? (await runCommand(said));
       let partial = '';
       if (response) {
         if (response.startsWith('✓ ')) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        else {spoken.current = response; speak(response, 'en');}
+        else {
+          spoken.current = response;
+          speak(response, 'en');
+        }
       } else {
         const r = await think(said, id, speak);
         response = r.text;
         partial = r.partial;
       }
       if (id !== askId.current) {
-        // Interrupted: keep what was written, but do not say it.
         if (partial) {
           turnsRef.current = [...turnsRef.current, {caller: nameRef.current, said, response: partial.trim() + ' …'}];
           setTurns(turnsRef.current);
@@ -264,7 +306,6 @@ export function useAssistant() {
     }
   }
 
-  // The user started talking while Spectrum was thinking or speaking.
   function interrupt(text: string) {
     askId.current++;
     muted.current = true;
@@ -278,9 +319,8 @@ export function useAssistant() {
     setNote('Listening…');
   }
 
-  // Ignore Spectrum's own voice coming back through the microphone.
   function canBarge(text: string) {
-    if (phaseRef.current === 'speaking' && !setRef.current.interrupt) return false;
+    if (!setRef.current.interrupt) return false;
     if (phaseRef.current !== 'speaking') return true;
     const heardWords = [...wordSet(text)];
     const own = wordSet(spoken.current);
@@ -295,7 +335,8 @@ export function useAssistant() {
   async function listen(fromWake = false) {
     if (!(await allowMic())) return setNote('Microphone permission is needed');
     Wake.pause();
-    await new Promise(r => setTimeout(r, fromWake ? 150 : 350));
+    // Wake.kt already releases AudioRecord before emitting "wake", so 120ms is plenty
+    await new Promise(r => setTimeout(r, fromWake ? 120 : 250));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setPhase('listening');
     setHeard('');
@@ -320,27 +361,37 @@ export function useAssistant() {
   }
 
   async function toggleWake() {
-    if (wake) Wake.stop();
-    else {
+    if (wake) {
+      Wake.stop();
+      setWake(false);
+    } else {
       if (!(await allowMic())) return;
       await PermissionsAndroid.request('android.permission.POST_NOTIFICATIONS' as any);
       Wake.start();
+      setWake(true);
     }
-    setWake(!wake);
   }
 
   useEffect(() => {
+    Wake.isRunning?.().then((on: boolean) => setWake(!!on)).catch(() => {});
     RNFS.readFile(`${DIR}/history.json`, 'utf8').then(t => {turnsRef.current = JSON.parse(t); setTurns(turnsRef.current);}).catch(() => {});
     RNFS.readFile(`${DIR}/name.txt`, 'utf8').then(v => {nameRef.current = v; setNameState(v);}).catch(() => {});
     loadSettings().then(s => {
       setRef.current = s;
       setSettingsState(s);
       Voice.warmup(voice());
-      ensureBrain().then(() => llama.current?.completion({messages: [{role: 'user', content: 'hi'}], n_predict: 1, jinja: true, enable_thinking: false}))
-        .then(() => setNote(IDLE_NOTE)).catch(e => setNote(String(e)));
+      ensureBrain()
+        .then(() => llama.current?.completion({messages: [{role: 'user', content: 'hi'}], n_predict: 1, jinja: true, enable_thinking: false}))
+        .then(() => setNote(IDLE_NOTE))
+        .catch(e => setNote(String(e)));
     });
+
     const sub = DeviceEventEmitter.addListener('speech', e => {
       if (e.type === 'wake') return listen(true);
+      if (e.type === 'rms' && phaseRef.current === 'listening') {
+        setRms(Math.max(0, Math.min(1, ((e.rms ?? 0) + 2) / 12)));
+        return;
+      }
       const p = phaseRef.current;
       const text = (e.text || '').trim();
       if (e.type === 'partial') {
@@ -348,10 +399,10 @@ export function useAssistant() {
         else if (busy() && bargeOn.current && canBarge(text)) interrupt(text);
       }
       if (e.type === 'final') {
-        if (p === 'listening') ask(text);
-        else if (busy() && bargeOn.current) {
-          if (text && canBarge(text)) {interrupt(text); ask(text);}
-          else setTimeout(() => busy() && bargeOn.current && LiveSpeech.start(code()), 300);
+        if (p === 'listening') ask(text, true);
+        else if (busy() && bargeOn.current && text && canBarge(text)) {
+          interrupt(text);
+          ask(text, true);
         }
       }
       if (e.type === 'error') {
@@ -365,5 +416,5 @@ export function useAssistant() {
     return () => sub.remove();
   }, []);
 
-  return {turns, name, setName, settings, update, phase, heard, reply, note, wake, toggleWake, cont, press, ask, resetAll, clearChat};
+  return {turns, name, setName, settings, update, phase, heard, reply, note, wake, toggleWake, cont, rms, press, ask, resetAll, clearChat};
 }
