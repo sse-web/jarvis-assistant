@@ -4,6 +4,7 @@ import {acceptIncomingCall, toggleSpeakerphoneNotes} from './callNotes';
 import {handleClient} from './clients';
 import {clearStoredNotifications} from './notifications';
 import {handleReminder} from './reminders';
+import {handleSchedule} from './schedule';
 
 const TASKS = `${RNFS.DocumentDirectoryPath}/tasks.json`;
 export const loadTasks = (): Promise<string[]> => RNFS.readFile(TASKS, 'utf8').then(JSON.parse).catch(() => []);
@@ -102,5 +103,5 @@ export async function runCommand(said: string): Promise<string | null> {
     return `It's ${new Date().toLocaleTimeString('en-IN', {hour: 'numeric', minute: '2-digit'})}.`;
   }
 
-  return (await handleClient(said)) ?? handleReminder(said);
+  return (await handleSchedule(said)) ?? (await handleClient(said)) ?? handleReminder(said);
 }
