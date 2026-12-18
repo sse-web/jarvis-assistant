@@ -1,0 +1,158 @@
+import {useEffect, useRef, useState} from 'react';
+import {DeviceEventEmitter, NativeModules, PermissionsAndroid} from 'react-native';
+import * as Haptics from 'expo-haptics';
+import RNFS from 'react-native-fs';
+import {initLlama, LlamaContext} from 'llama.rn';
+import {runCommand} from './services/commands';
+
+const {Voice, Wake, LiveSpeech} = NativeModules;
+const DIR = RNFS.DocumentDirectoryPath;
+const BRAIN = 'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf';
+const FILE = `${DIR}/Qwen3.5-0.8B-Q4_K_M.gguf`;
+export type Turn = {caller: string; said: string; response: string};
+export type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
+
+export function useAssistant() {
+  const llama = useRef<LlamaContext | null>(null);
+  const turnsRef = useRef<Turn[]>([]);
+  const nameRef = useRef('User');
+  const phaseRef = useRef<Phase>('idle');
+  const muted = useRef(false);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [name, setNameState] = useState('User');
+  const [phase, setPhaseState] = useState<Phase>('idle');
+  const [heard, setHeard] = useState('');
+  const [reply, setReply] = useState('');
+  const [note, setNote] = useState('Tap the orb to speak');
+  const [wake, setWake] = useState(false);
+
+  const setPhase = (p: Phase) => {phaseRef.current = p; setPhaseState(p);};
+  const finish = (message = 'Tap the orb to speak') => {
+    setPhase('idle');
+    setNote(message);
+    Wake.resume();
+  };
+  const setName = (v: string) => {
+    nameRef.current = v;
+    setNameState(v);
+    RNFS.writeFile(`${DIR}/name.txt`, v, 'utf8');
+  };
+
+  async function think(said: string, speak: (s: string) => void) {
+    if (!llama.current) {
+      if (!(await RNFS.exists(FILE))) {
+        const res = await RNFS.downloadFile({
+          fromUrl: BRAIN, toFile: FILE + '.part', progressInterval: 500,
+          progress: p => setNote(`Downloading brain ${Math.round((100 * p.bytesWritten) / p.contentLength)}%`),
+        }).promise;
+        if (res.statusCode !== 200) throw new Error(`Download failed (${res.statusCode})`);
+        await RNFS.moveFile(FILE + '.part', FILE);
+      }
+      setNote('Waking up Qwen…');
+      llama.current = await initLlama({model: FILE, n_ctx: 2048, n_threads: 4});
+    }
+    setNote('Thinking…');
+    let out = '';
+    let spoken = 0;
+    const res = await llama.current.completion(
+      {
+        messages: [
+          {role: 'system', content: `You are Spectrum, a warm, sharp voice assistant for ${nameRef.current}. Now: ${new Date().toString()}. Reply in one to three short plain sentences. Say so if you don't know. Never claim you did an action.`},
+          ...turnsRef.current.slice(-4).flatMap(t => [{role: 'user', content: t.said}, {role: 'assistant', content: t.response}]),
+          {role: 'user', content: said},
+        ],
+        jinja: true, enable_thinking: false, n_predict: 200, temperature: 0.6,
+        stop: ['<|im_end|>', '<|endoftext|>'],
+      },
+      d => {
+        out += d.token;
+        setReply(out);
+        // Speak each finished sentence without waiting for the whole answer.
+        const end = out.slice(spoken).search(/[.!?]\s/);
+        if (end >= 0) {
+          speak(out.slice(spoken, spoken + end + 1));
+          spoken += end + 2;
+        }
+      },
+    );
+    speak(out.slice(spoken));
+    return res.text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  }
+
+  async function ask(said: string) {
+    if (!said) return finish('I heard nothing');
+    Wake.pause();
+    muted.current = false;
+    setPhase('thinking');
+    setHeard(said);
+    let queue: Promise<unknown> = Promise.resolve();
+    const speak = (s: string) => {
+      if (s.trim() && !muted.current) queue = Voice.speak(s.trim()).catch(() => {});
+    };
+    try {
+      let response = await runCommand(said);
+      if (response) speak(response);
+      else response = await think(said, speak);
+      turnsRef.current = [...turnsRef.current, {caller: nameRef.current, said, response}];
+      setTurns(turnsRef.current);
+      setHeard('');
+      setReply('');
+      await RNFS.writeFile(`${DIR}/history.json`, JSON.stringify(turnsRef.current), 'utf8');
+      setPhase('speaking');
+      setNote('Tap the orb to stop');
+      await queue;
+      finish();
+    } catch (e) {
+      finish(String(e));
+    }
+  }
+
+  async function allowMic() {
+    const ok = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+    return ok === PermissionsAndroid.RESULTS.GRANTED;
+  }
+
+  async function listen(fromWake = false) {
+    if (!(await allowMic())) return setNote('Microphone permission is needed');
+    Wake.pause();
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setPhase('listening');
+    setHeard('');
+    setNote('Listening…');
+    if (fromWake) await Voice.speak('Yes?').catch(() => {});
+    LiveSpeech.start();
+  }
+
+  function press() {
+    if (phaseRef.current === 'idle') listen();
+    else if (phaseRef.current === 'listening') LiveSpeech.stop();
+    else {
+      muted.current = true;
+      Voice.stop();
+    }
+  }
+
+  async function toggleWake() {
+    if (wake) Wake.stop();
+    else {
+      if (!(await allowMic())) return;
+      await PermissionsAndroid.request('android.permission.POST_NOTIFICATIONS' as any);
+      Wake.start();
+    }
+    setWake(!wake);
+  }
+
+  useEffect(() => {
+    RNFS.readFile(`${DIR}/history.json`, 'utf8').then(t => {turnsRef.current = JSON.parse(t); setTurns(turnsRef.current);}).catch(() => {});
+    RNFS.readFile(`${DIR}/name.txt`, 'utf8').then(v => {nameRef.current = v; setNameState(v);}).catch(() => {});
+    const sub = DeviceEventEmitter.addListener('speech', e => {
+      if (e.type === 'wake') listen(true);
+      if (e.type === 'partial') setHeard(e.text);
+      if (e.type === 'final') ask(e.text.trim());
+      if (e.type === 'error') finish(e.text);
+    });
+    return () => sub.remove();
+  }, []);
+
+  return {turns, name, setName, phase, heard, reply, note, wake, toggleWake, press, ask};
+}

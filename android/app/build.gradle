@@ -1,0 +1,37 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+react { autolinkLibrariesWithApp() }
+
+android {
+    namespace "sse.world.spectrum"
+    compileSdk rootProject.ext.compileSdkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    ndkVersion rootProject.ext.ndkVersion
+    defaultConfig {
+        applicationId "sse.world.spectrum"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 6
+        versionName "0.6.0"
+    }
+    packagingOptions { jniLibs { pickFirsts += ["**/libc++_shared.so"] } }
+    signingConfigs {
+        release {
+            if (System.getenv("KEYSTORE_FILE")) {
+                storeFile file(System.getenv("KEYSTORE_FILE"))
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes { release { signingConfig System.getenv("KEYSTORE_FILE") ? signingConfigs.release : signingConfigs.debug } }
+}
+
+dependencies {
+    implementation(files("libs/sherpa-onnx.aar"))
+    implementation("com.facebook.react:react-android")
+    implementation("com.facebook.react:hermes-android")
+}
