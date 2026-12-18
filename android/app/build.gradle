@@ -13,11 +13,21 @@ android {
         applicationId "sse.world.spectrum"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 5
-        versionName "0.5.0"
+        versionCode 6
+        versionName "0.6.0"
     }
     packagingOptions { jniLibs { pickFirsts += ["**/libc++_shared.so"] } }
-    buildTypes { release { signingConfig signingConfigs.debug } }
+    signingConfigs {
+        release {
+            if (System.getenv("KEYSTORE_FILE")) {
+                storeFile file(System.getenv("KEYSTORE_FILE"))
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes { release { signingConfig System.getenv("KEYSTORE_FILE") ? signingConfigs.release : signingConfigs.debug } }
 }
 
 dependencies {

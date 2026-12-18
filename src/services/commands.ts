@@ -1,5 +1,6 @@
 import {Linking} from 'react-native';
 import RNFS from 'react-native-fs';
+import {handleClient} from './clients';
 import {handleReminder} from './reminders';
 
 const TASKS = `${RNFS.DocumentDirectoryPath}/tasks.json`;
@@ -39,5 +40,5 @@ export async function runCommand(said: string): Promise<string | null> {
     return tasks.length ? `Your tasks: ${tasks.join(', ')}.` : 'You have no tasks.';
   }
   if (/^what('s| is) the time|^what time is it/.test(t)) return `It's ${new Date().toLocaleTimeString('en-IN', {hour: 'numeric', minute: '2-digit'})}.`;
-  return handleReminder(said);
+  return (await handleClient(said)) ?? handleReminder(said);
 }

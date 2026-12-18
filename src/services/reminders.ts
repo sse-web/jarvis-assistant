@@ -2,8 +2,14 @@ import {NativeModules} from 'react-native';
 import RNFS from 'react-native-fs';
 
 const FILE = `${RNFS.DocumentDirectoryPath}/reminders.json`;
-export type Item = {id: number; title: string; at: number};
-export const load = (): Promise<Item[]> => RNFS.readFile(FILE, 'utf8').then(JSON.parse).catch(() => []);
+export type Item = {id: number; title: string; at: number; daily?: boolean};
+export const load = async (): Promise<Item[]> => {
+  const all: Item[] = await RNFS.readFile(FILE, 'utf8').then(JSON.parse).catch(() => []);
+  all.forEach(i => {
+    while (i.daily && i.at <= Date.now()) i.at += 86400000;
+  });
+  return all.filter(i => i.at > Date.now());
+};
 export const fmt = (t: number) => new Date(t).toLocaleString('en-IN', {weekday: 'short', hour: 'numeric', minute: '2-digit'});
 
 // Returns a spoken reply for reminder commands, or null so that Qwen answers.
@@ -39,12 +45,13 @@ export async function handleReminder(said: string): Promise<string | null> {
   }
   const title = t
     .replace(rel?.[0] ?? abs![0], '')
+    .replace(/\b(every ?day|daily)\b/, '')
     .replace(/.*?\b(remind me|reminder|alarm|wake me up|wake me|add)\b/, '')
     .replace(/\b(to my|in my) (timetable|schedule)\b|\b(today|tomorrow)\b/g, '')
     .replace(/^\s*(to|for)\b/, '')
     .trim() || 'Alarm';
-  const item = {id: Date.now() % 2000000000, title, at: d.getTime()};
-  NativeModules.Reminder.schedule(item.id, title, item.at);
+  const item = {id: Date.now() % 2000000000, title, at: d.getTime(), daily: /\b(every ?day|daily)\b/.test(t)};
+  NativeModules.Reminder.schedule(item.id, title, item.at, item.daily);
   await RNFS.writeFile(FILE, JSON.stringify([...items, item]), 'utf8');
-  return `Done. ${title}, ${fmt(item.at)}.`;
+  return `Done. ${title}, ${fmt(item.at)}${item.daily ? ', every day' : ''}.`;
 }

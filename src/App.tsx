@@ -1,13 +1,14 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
 import {LinearGradient} from 'expo-linear-gradient';
+import City from './components/City';
 import Orb from './components/Orb';
 import {useAssistant} from './useAssistant';
 import {fmt, Item, load} from './services/reminders';
 import {loadTasks, saveTasks} from './services/commands';
 
-const TABS = ['Home', 'Chat', 'Plan'] as const;
-const QUICK = ["What's my timetable?", 'What are my tasks?', 'Open YouTube', 'Open WhatsApp'];
+const TABS = ['Home', 'Chat', 'Plan', 'Clients'] as const;
+const QUICK = ["What's my timetable?", 'What are my tasks?', 'Free slots tomorrow', 'Who has gone quiet?', 'Open YouTube', 'Open WhatsApp'];
 
 export default function App() {
   const a = useAssistant();
@@ -75,7 +76,7 @@ export default function App() {
             {a.turns.slice(-50).map((t, i) => (
               <View key={i}>
                 <View style={[s.bubble, s.mine]}><Text style={s.small}>{t.caller}</Text><Text style={s.text}>{t.said}</Text></View>
-                <View style={s.bubble}><Text style={s.small}>Response</Text><Text style={s.text}>{t.response}</Text></View>
+                <View style={s.bubble}><Text style={s.small}>Response</Text><Text selectable style={s.text}>{t.response}</Text></View>
               </View>
             ))}
             {!!a.reply && <View style={s.bubble}><Text style={s.text}>{a.reply}</Text></View>}
@@ -98,6 +99,12 @@ export default function App() {
           }))}
           {!tasks.length && <Text style={s.note}>Say “Add task finish homework”.</Text>}
         </ScrollView>
+      )}
+
+      {tab === 'Clients' && (
+        <View style={s.flex}>
+          <City ask={q => {if (a.phase === 'idle') {setTab('Chat'); a.ask(q);}}} />
+        </View>
       )}
 
       <View style={s.tabs}>
