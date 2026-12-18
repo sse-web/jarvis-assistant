@@ -1,37 +1,44 @@
-import RNFS from 'react-native-fs';
+import {NativeModules, PermissionsAndroid, Platform} from 'react-native';
 
-const SCHEDULE_FILE = `${RNFS.DocumentDirectoryPath}/schedule.json`;
+const {CalendarManager} = NativeModules;
 
-export type ScheduleEvent = {
+export type CalendarEvent = {
   id: string;
   title: string;
-  date: string; // YYYY-MM-DD
-  hour: number; // 0-23
-  minute: number; // 0-59
+  startMs: number;
+  endMs: number;
+  allDay: boolean;
 };
 
-export const loadSchedule = (): Promise<ScheduleEvent[]> =>
-  RNFS.readFile(SCHEDULE_FILE, 'utf8').then(JSON.parse).catch(() => []);
-
-export const saveSchedule = (events: ScheduleEvent[]) =>
-  RNFS.writeFile(SCHEDULE_FILE, JSON.stringify(events), 'utf8');
-
-export const wipeSchedule = () => RNFS.writeFile(SCHEDULE_FILE, '[]', 'utf8');
-
-function dateKey(offsetDays = 0): string {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+async function ensureCalendarPermission(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  const res = await PermissionsAndroid.requestMultiple([
+    PermissionsAndroid.PERMISSIONS.READ_CALENDAR,
+    PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR,
+  ]);
+  return (
+    res[PermissionsAndroid.PERMISSIONS.READ_CALENDAR] === PermissionsAndroid.RESULTS.GRANTED &&
+    res[PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR] === PermissionsAndroid.RESULTS.GRANTED
+  );
 }
 
-function formatTime(hour: number, minute: number): string {
+function dayBounds(offsetDays = 0): {start: number; end: number} {
+  const s = new Date();
+  s.setDate(s.getDate() + offsetDays);
+  s.setHours(0, 0, 0, 0);
+  const e = new Date(s);
+  e.setHours(23, 59, 59, 999);
+  return {start: s.getTime(), end: e.getTime()};
+}
+
+function formatTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString('en-IN', {hour: 'numeric', minute: '2-digit'});
+}
+
+function formatHour(hour: number): string {
   const suffix = hour >= 12 ? 'PM' : 'AM';
   const h12 = hour % 12 || 12;
-  const min = minute ? `:${String(minute).padStart(2, '0')}` : '';
-  return `${h12}${min} ${suffix}`;
+  return `${h12} ${suffix}`;
 }
 
 function parseTime(raw: string): {hour: number; minute: number} | null {
@@ -47,15 +54,24 @@ function parseTime(raw: string): {hour: number; minute: number} | null {
   return {hour, minute};
 }
 
-function getFreeSlots(events: ScheduleEvent[]): string {
-  const busyHours = new Set(events.map(e => e.hour));
+function getFreeSlots(events: CalendarEvent[]): string {
+  const busyHours = new Set<number>();
+  for (const ev of events) {
+    if (ev.allDay) continue;
+    const startH = new Date(ev.startMs).getHours();
+    const endD = new Date(ev.endMs);
+    const endH = endD.getHours() + (endD.getMinutes() > 0 ? 1 : 0);
+    for (let h = startH; h < Math.max(startH + 1, endH); h++) {
+      busyHours.add(h);
+    }
+  }
+
   const free: number[] = [];
   for (let h = 9; h <= 20; h++) {
     if (!busyHours.has(h)) free.push(h);
   }
   if (!free.length) return 'You have no free slots between 9 AM and 9 PM.';
 
-  // Group consecutive free hours into ranges
   const ranges: string[] = [];
   let start = free[0];
   let prev = free[0];
@@ -64,7 +80,7 @@ function getFreeSlots(events: ScheduleEvent[]): string {
     if (cur === prev + 1) {
       prev = cur;
     } else {
-      ranges.push(`${formatTime(start, 0)} to ${formatTime(prev + 1, 0)}`);
+      ranges.push(`${formatHour(start)} to ${formatHour(prev + 1)}`);
       start = cur;
       prev = cur;
     }
@@ -75,58 +91,75 @@ function getFreeSlots(events: ScheduleEvent[]): string {
 export async function handleSchedule(said: string): Promise<string | null> {
   const t = said.toLowerCase().replace(/[.?!]+$/, '').trim();
 
-  // Add event: "schedule physics revision tomorrow at 6 pm" / "add event meeting at 4:30 pm"
+  // Add event: "schedule physics revision tomorrow at 6 pm" / "add meeting at 4:30 pm"
   const addMatch = t.match(
-    /^(?:schedule|add (?:an? )?(?:event|meeting|class)|add to (?:my )?timetable)\s+(.+?)\s+(?:(today|tomorrow)\s+)?at\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)$/i,
+    /^(?:schedule|add (?:an? )?(?:event|meeting|class)|add to (?:my )?(?:timetable|calendar))\s+(.+?)\s+(?:(today|tomorrow)\s+)?at\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)$/i,
   );
   if (addMatch) {
+    if (!(await ensureCalendarPermission())) return 'Calendar permission is needed to add events.';
     const title = addMatch[1].replace(/\b(today|tomorrow)\b/gi, '').trim();
     const isTomorrow = addMatch[2] === 'tomorrow' || /\btomorrow\b/.test(t);
     const parsed = parseTime(addMatch[3]);
     if (!title || !parsed) return "I couldn't understand the time for that event.";
 
-    const targetDate = dateKey(isTomorrow ? 1 : 0);
-    const events = await loadSchedule();
-    events.push({
-      id: String(Date.now()),
-      title: title.charAt(0).toUpperCase() + title.slice(1),
-      date: targetDate,
-      hour: parsed.hour,
-      minute: parsed.minute,
-    });
-    events.sort((a, b) => a.date.localeCompare(b.date) || a.hour - b.hour || a.minute - b.minute);
-    await saveSchedule(events);
-    return `✓ Scheduled ${title} for ${isTomorrow ? 'tomorrow' : 'today'} at ${formatTime(parsed.hour, parsed.minute)}.`;
+    const start = new Date();
+    if (isTomorrow) start.setDate(start.getDate() + 1);
+    start.setHours(parsed.hour, parsed.minute, 0, 0);
+    const end = new Date(start.getTime() + 60 * 60 * 1000); // 1-hour default duration
+
+    try {
+      const niceTitle = title.charAt(0).toUpperCase() + title.slice(1);
+      await CalendarManager.addEvent(niceTitle, start.getTime(), end.getTime());
+      return `✓ Added ${niceTitle} to your calendar for ${isTomorrow ? 'tomorrow' : 'today'} at ${formatTime(start.getTime())}.`;
+    } catch (e: any) {
+      return e?.message || "I couldn't add that event to your calendar.";
+    }
   }
 
   // Cancel / remove event
   const delMatch = t.match(/^(?:cancel|remove|delete) (?:event|meeting|class) (.+)$/);
   if (delMatch) {
+    if (!(await ensureCalendarPermission())) return 'Calendar permission is needed to delete events.';
     const q = delMatch[1].trim();
-    const events = await loadSchedule();
-    const next = events.filter(e => !e.title.toLowerCase().includes(q));
-    if (next.length === events.length) return `I couldn't find any scheduled event matching ${q}.`;
-    await saveSchedule(next);
-    return `✓ Removed event matching ${q}.`;
+    const now = Date.now();
+    const nextMonth = now + 30 * 24 * 60 * 60 * 1000;
+    try {
+      const deleted: boolean = await CalendarManager.deleteEventByTitle(q, now - 24 * 60 * 60 * 1000, nextMonth);
+      return deleted ? `✓ Removed event matching ${q} from your calendar.` : `I couldn't find any upcoming event matching ${q}.`;
+    } catch (e: any) {
+      return e?.message || "I couldn't remove that event.";
+    }
   }
 
   // Free slots
   if (/\bfree slots?\b/.test(t)) {
+    if (!(await ensureCalendarPermission())) return 'Calendar permission is needed to check your free slots.';
     const isTomorrow = /\btomorrow\b/.test(t);
-    const targetDate = dateKey(isTomorrow ? 1 : 0);
-    const events = (await loadSchedule()).filter(e => e.date === targetDate);
-    return `${isTomorrow ? 'Tomorrow' : 'Today'} — ${getFreeSlots(events)}`;
+    const {start, end} = dayBounds(isTomorrow ? 1 : 0);
+    try {
+      const events: CalendarEvent[] = await CalendarManager.getEvents(start, end);
+      return `${isTomorrow ? 'Tomorrow' : 'Today'} — ${getFreeSlots(events)}`;
+    } catch {
+      return "I couldn't read your calendar right now.";
+    }
   }
 
-  // View timetable / schedule
-  if (/\b(timetable|schedule|my events|my meetings)\b/.test(t)) {
+  // View timetable / schedule / calendar
+  if (/\b(timetable|schedule|calendar|my events|my meetings)\b/.test(t)) {
+    if (!(await ensureCalendarPermission())) return 'Calendar permission is needed to read your schedule.';
     const isTomorrow = /\btomorrow\b/.test(t);
-    const targetDate = dateKey(isTomorrow ? 1 : 0);
-    const events = (await loadSchedule()).filter(e => e.date === targetDate);
+    const {start, end} = dayBounds(isTomorrow ? 1 : 0);
     const label = isTomorrow ? 'tomorrow' : 'today';
-    if (!events.length) return `Your schedule is completely free ${label}.`;
-    const list = events.map(e => `${formatTime(e.hour, e.minute)} ${e.title}`).join(', ');
-    return `Your schedule for ${label}: ${list}.`;
+    try {
+      const events: CalendarEvent[] = await CalendarManager.getEvents(start, end);
+      if (!events.length) return `Your calendar is completely free ${label}.`;
+      const list = events
+        .map(e => (e.allDay ? `${e.title} (all day)` : `${formatTime(e.startMs)} ${e.title}`))
+        .join(', ');
+      return `Your schedule for ${label}: ${list}.`;
+    } catch {
+      return "I couldn't read your calendar right now.";
+    }
   }
 
   return null;
