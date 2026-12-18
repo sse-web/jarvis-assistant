@@ -12,7 +12,8 @@ import java.io.File
 import java.util.concurrent.Executors
 
 class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJavaModule(ctx) {
-    private val worker = Executors.newSingleThreadExecutor()
+    private val maker = Executors.newSingleThreadExecutor()
+    private val player = Executors.newSingleThreadExecutor()
     private var tts: OfflineTts? = null
     @Volatile private var stopped = false
     override fun getName() = "Voice"
@@ -55,18 +56,22 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
     }
 
     @ReactMethod
+    fun warmup() { maker.execute { try { load() } catch (_: Throwable) {} } }
+
+    // One thread makes the next sentence while another plays the current one.
+    @ReactMethod
     fun speak(text: String, promise: Promise) {
         stopped = false
-        worker.execute {
+        maker.execute {
             try {
                 val engine = load()
-                for (part in text.split(Regex("(?<=[.!?])\\s+"))) {
+                for (part in text.split(Regex("(?<=[.!?,;:])\\s+"))) {
                     if (stopped) break
                     if (part.isBlank()) continue
-                    val audio = engine.generate(text = part, sid = 9, speed = 1.0f)
-                    if (!stopped && audio.samples.isNotEmpty()) play(audio.samples, audio.sampleRate)
+                    val audio = engine.generate(text = part, sid = 9, speed = 1.1f)
+                    if (audio.samples.isNotEmpty()) player.execute { if (!stopped) play(audio.samples, audio.sampleRate) }
                 }
-                promise.resolve(null)
+                player.execute { promise.resolve(null) }
             } catch (e: Throwable) {
                 promise.reject("voice", e.message, e)
             }

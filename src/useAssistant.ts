@@ -3,6 +3,7 @@ import {DeviceEventEmitter, NativeModules, PermissionsAndroid} from 'react-nativ
 import * as Haptics from 'expo-haptics';
 import RNFS from 'react-native-fs';
 import {initLlama, LlamaContext} from 'llama.rn';
+import {handleMemory, learn, recall} from './services/memory';
 import {runCommand} from './services/commands';
 
 const {Voice, Wake, LiveSpeech} = NativeModules;
@@ -38,40 +39,44 @@ export function useAssistant() {
     RNFS.writeFile(`${DIR}/name.txt`, v, 'utf8');
   };
 
-  async function think(said: string, speak: (s: string) => void) {
-    if (!llama.current) {
-      if (!(await RNFS.exists(FILE))) {
-        const res = await RNFS.downloadFile({
-          fromUrl: BRAIN, toFile: FILE + '.part', progressInterval: 500,
-          progress: p => setNote(`Downloading brain ${Math.round((100 * p.bytesWritten) / p.contentLength)}%`),
-        }).promise;
-        if (res.statusCode !== 200) throw new Error(`Download failed (${res.statusCode})`);
-        await RNFS.moveFile(FILE + '.part', FILE);
-      }
-      setNote('Waking up Qwen…');
-      llama.current = await initLlama({model: FILE, n_ctx: 2048, n_threads: 4});
+  async function ensureBrain() {
+    if (llama.current) return;
+    if (!(await RNFS.exists(FILE))) {
+      const res = await RNFS.downloadFile({
+        fromUrl: BRAIN, toFile: FILE + '.part', progressInterval: 500,
+        progress: p => setNote(`Downloading brain ${Math.round((100 * p.bytesWritten) / p.contentLength)}%`),
+      }).promise;
+      if (res.statusCode !== 200) throw new Error(`Download failed (${res.statusCode})`);
+      await RNFS.moveFile(FILE + '.part', FILE);
     }
+    setNote('Waking up Qwen…');
+    llama.current = await initLlama({model: FILE, n_ctx: 2048, n_threads: 4, n_batch: 256});
+  }
+
+  async function think(said: string, speak: (s: string) => void) {
+    await ensureBrain();
     setNote('Thinking…');
+    const memory = await recall(said, turnsRef.current);
     let out = '';
     let spoken = 0;
     const res = await llama.current.completion(
       {
         messages: [
-          {role: 'system', content: `You are Spectrum, a warm, sharp voice assistant for ${nameRef.current}. Now: ${new Date().toString()}. Reply in one to three short plain sentences. Say so if you don't know. Never claim you did an action.`},
-          ...turnsRef.current.slice(-4).flatMap(t => [{role: 'user', content: t.said}, {role: 'assistant', content: t.response}]),
+          {role: 'system', content: `You are Spectrum, a warm, sharp voice assistant for ${nameRef.current}. Now: ${new Date().toString()}. Reply in one or two short plain sentences. Say so if you don't know. Never claim you did an action. ${memory}`},
+          ...turnsRef.current.slice(-3).flatMap(t => [{role: 'user', content: t.said}, {role: 'assistant', content: t.response}]),
           {role: 'user', content: said},
         ],
-        jinja: true, enable_thinking: false, n_predict: 200, temperature: 0.6,
+        jinja: true, enable_thinking: false, n_predict: 110, temperature: 0.6,
         stop: ['<|im_end|>', '<|endoftext|>'],
       },
       d => {
         out += d.token;
         setReply(out);
         // Speak each finished sentence without waiting for the whole answer.
-        const end = out.slice(spoken).search(/[.!?]\s/);
-        if (end >= 0) {
-          speak(out.slice(spoken, spoken + end + 1));
-          spoken += end + 2;
+        const m = out.slice(spoken).match(/^(.+?[.!?,;:])\s/s);
+        if (m && m[1].split(/\s+/).length >= 4) {
+          speak(m[1]);
+          spoken += m[0].length;
         }
       },
     );
@@ -90,14 +95,19 @@ export function useAssistant() {
       if (s.trim() && !muted.current) queue = Voice.speak(s.trim()).catch(() => {});
     };
     try {
-      let response = await runCommand(said);
-      if (response) speak(response);
-      else response = await think(said, speak);
+      const name = said.match(/^(?:my name is|call me) (\w+)/i);
+      if (name) setName(name[1][0].toUpperCase() + name[1].slice(1));
+      await learn(said);
+      let response = (await handleMemory(said)) ?? (await runCommand(said));
+      if (response) {
+        if (response.startsWith('✓ ')) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        else speak(response);
+      } else response = await think(said, speak);
       turnsRef.current = [...turnsRef.current, {caller: nameRef.current, said, response}];
       setTurns(turnsRef.current);
       setHeard('');
       setReply('');
-      await RNFS.writeFile(`${DIR}/history.json`, JSON.stringify(turnsRef.current), 'utf8');
+      await RNFS.writeFile(`${DIR}/history.json`, JSON.stringify(turnsRef.current.slice(-500)), 'utf8');
       setPhase('speaking');
       setNote('Tap the orb to stop');
       await queue;
@@ -115,6 +125,7 @@ export function useAssistant() {
   async function listen(fromWake = false) {
     if (!(await allowMic())) return setNote('Microphone permission is needed');
     Wake.pause();
+    await new Promise(r => setTimeout(r, 350));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setPhase('listening');
     setHeard('');
@@ -145,6 +156,8 @@ export function useAssistant() {
   useEffect(() => {
     RNFS.readFile(`${DIR}/history.json`, 'utf8').then(t => {turnsRef.current = JSON.parse(t); setTurns(turnsRef.current);}).catch(() => {});
     RNFS.readFile(`${DIR}/name.txt`, 'utf8').then(v => {nameRef.current = v; setNameState(v);}).catch(() => {});
+    Voice.warmup();
+    ensureBrain().then(() => llama.current?.completion({messages: [{role: 'user', content: 'hi'}], n_predict: 1, jinja: true, enable_thinking: false})).then(() => setNote('Tap the orb to speak')).catch(e => setNote(String(e)));
     const sub = DeviceEventEmitter.addListener('speech', e => {
       if (e.type === 'wake') listen(true);
       if (e.type === 'partial') setHeard(e.text);

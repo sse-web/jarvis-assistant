@@ -24,7 +24,7 @@ export async function handleClient(said: string): Promise<string | null> {
   if ((m = t.match(/^add (?:a )?client (.+)/))) {
     if (find(m[1])) return `${m[1]} is already a client.`;
     await save([...clients, {name: m[1], notes: [], last: Date.now()}]);
-    return `Added ${m[1]}.`;
+    return `✓ Added ${m[1]}.`;
   }
   if ((m = t.match(/^(?:add )?(?:a )?note (?:for|to) (.+?)(?: that|:|,) (.+)/))) {
     const c = find(m[1]);
@@ -32,12 +32,12 @@ export async function handleClient(said: string): Promise<string | null> {
     c.notes.push(m[2]);
     c.last = Date.now();
     await save(clients);
-    return 'Note saved.';
+    return '✓ Note saved.';
   }
   if ((m = t.match(/^(?:i )?contacted (.+)/)) && find(m[1])) {
     find(m[1])!.last = Date.now();
     await save(clients);
-    return 'Marked as contacted today.';
+    return '✓ Marked as contacted today.';
   }
   if (/quiet clients|who.*gone quiet/.test(t)) {
     const quiet = clients.filter(c => daysQuiet(c) > 30).map(c => c.name);

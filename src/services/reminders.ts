@@ -19,7 +19,7 @@ export async function handleReminder(said: string): Promise<string | null> {
   if (/\b(cancel|delete|clear)\b.*\b(reminders|timetable|schedule)\b/.test(t)) {
     items.forEach(i => NativeModules.Reminder.cancel(i.id));
     await RNFS.writeFile(FILE, '[]', 'utf8');
-    return 'I cleared all your reminders.';
+    return '✓ I cleared all your reminders.';
   }
   const wants = /\b(remind me|set (a |an )?(reminder|alarm)|add .* (timetable|schedule)|wake me)/.test(t);
   if (!wants) {
@@ -53,5 +53,5 @@ export async function handleReminder(said: string): Promise<string | null> {
   const item = {id: Date.now() % 2000000000, title, at: d.getTime(), daily: /\b(every ?day|daily)\b/.test(t)};
   NativeModules.Reminder.schedule(item.id, title, item.at, item.daily);
   await RNFS.writeFile(FILE, JSON.stringify([...items, item]), 'utf8');
-  return `Done. ${title}, ${fmt(item.at)}${item.daily ? ', every day' : ''}.`;
+  return `✓ Done. ${title}, ${fmt(item.at)}${item.daily ? ', every day' : ''}.`;
 }

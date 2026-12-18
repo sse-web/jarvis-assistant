@@ -20,7 +20,7 @@ export async function runCommand(said: string): Promise<string | null> {
   if (open && APPS[open[1]]) {
     try {
       await Linking.openURL(APPS[open[1]]);
-      return `Opening ${open[1]}.`;
+      return `✓ Opening ${open[1]}.`;
     } catch {
       return `I couldn't open ${open[1]}.`;
     }
@@ -28,12 +28,12 @@ export async function runCommand(said: string): Promise<string | null> {
   const search = t.match(/^(?:search|google)(?: for)? (.+)/);
   if (search) {
     await Linking.openURL(`https://www.google.com/search?q=${encodeURIComponent(search[1])}`);
-    return `Searching for ${search[1]}.`;
+    return `✓ Searching for ${search[1]}.`;
   }
   const add = t.match(/^add (?:a )?task (?:to )?(.+)/);
   if (add) {
     await saveTasks([...(await loadTasks()), add[1]]);
-    return `Added task: ${add[1]}.`;
+    return `✓ Added task: ${add[1]}.`;
   }
   if (/\bmy tasks\b/.test(t)) {
     const tasks = await loadTasks();
