@@ -8,7 +8,9 @@ import {initCallMonitoring, saveCallNote} from './services/callNotes';
 import {handleMemory, recall, wipeMemory} from './services/memory';
 import {runCommand, wipeTasks} from './services/commands';
 import {wipeClients} from './services/clients';
+import {getNotificationsContext} from './services/notifications';
 import {wipeReminders} from './services/reminders';
+import {getLiveWebContext, needsWebSearch} from './services/webSearch';
 import {DEFAULTS, LENGTH, loadSettings, PERSONAS, saveSettings, Settings} from './settings';
 
 const {Voice, Wake, LiveSpeech} = NativeModules;
@@ -19,6 +21,7 @@ const COMMAND_NOTE = 'Command mode · say “end” to stop';
 const IDLE_NOTE = 'Tap the orb to speak';
 export type Turn = {caller: string; said: string; response: string};
 export type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
+export type DownloadState = {label: string; progress: number} | null;
 const count = (s: string) => s.trim().split(/\s+/).length;
 const wordSet = (s: string) => new Set(s.toLowerCase().match(/[a-z0-9\u0900-\u097f]+/g) ?? []);
 
@@ -47,6 +50,7 @@ export function useAssistant() {
   const [wake, setWake] = useState(false);
   const [cont, setCont] = useState(false);
   const [rms, setRms] = useState(0);
+  const [download, setDownload] = useState<DownloadState>(null);
 
   const code = () => (setRef.current.lang === 'hi' ? 'hi-IN' : 'en-IN');
   const busy = () => phaseRef.current === 'thinking' || phaseRef.current === 'speaking';
@@ -65,6 +69,14 @@ export function useAssistant() {
     };
   };
 
+  const downloadVoice = (lang: 'en' | 'hi') => {
+    setDownload({
+      label: lang === 'hi' ? 'Preparing Hindi voice package…' : 'Preparing English voice package…',
+      progress: 0,
+    });
+    Voice.warmup(voice(lang));
+  };
+
   const update = async (patch: Partial<Settings>) => {
     const next = {...setRef.current, ...patch};
     setRef.current = next;
@@ -74,7 +86,9 @@ export function useAssistant() {
       await llama.current.release();
       llama.current = null;
     }
-    if ('lang' in patch || 'voiceThreads' in patch) Voice.warmup(voice());
+    if ('lang' in patch || 'voiceThreads' in patch) {
+      downloadVoice(next.lang);
+    }
   };
 
   const setName = (v: string) => {
@@ -120,14 +134,23 @@ export function useAssistant() {
   async function ensureBrain() {
     if (llama.current) return;
     if (!(await RNFS.exists(FILE))) {
-      const res = await RNFS.downloadFile({
-        fromUrl: BRAIN,
-        toFile: FILE + '.part',
-        progressInterval: 500,
-        progress: p => setNote(`Downloading brain ${Math.round((100 * p.bytesWritten) / p.contentLength)}%`),
-      }).promise;
-      if (res.statusCode !== 200) throw new Error(`Download failed (${res.statusCode})`);
-      await RNFS.moveFile(FILE + '.part', FILE);
+      setDownload({label: 'Downloading Qwen brain…', progress: 0});
+      try {
+        const res = await RNFS.downloadFile({
+          fromUrl: BRAIN,
+          toFile: FILE + '.part',
+          progressInterval: 300,
+          progress: p => {
+            const pct = p.contentLength > 0 ? Math.round((100 * p.bytesWritten) / p.contentLength) : 0;
+            setDownload({label: 'Downloading Qwen brain…', progress: pct});
+            setNote(`Downloading brain ${pct}%`);
+          },
+        }).promise;
+        if (res.statusCode !== 200) throw new Error(`Download failed (${res.statusCode})`);
+        await RNFS.moveFile(FILE + '.part', FILE);
+      } finally {
+        setDownload(null);
+      }
     }
     setNote('Waking up Qwen…');
     loadedThreads.current = setRef.current.qwenThreads;
@@ -135,6 +158,29 @@ export function useAssistant() {
   }
 
   async function think(said: string, id: number, speak: (s: string) => void) {
+    let extraContext = '';
+
+    if (/\b(notifications?|unread messages?|summarize.*messages?|read.*messages?)\b/i.test(said)) {
+      setNote('Checking notifications…');
+      const notif = await getNotificationsContext();
+      if (notif.directReply) {
+        if (id === askId.current) speak(notif.directReply);
+        return {text: notif.directReply, partial: notif.directReply};
+      }
+      if (notif.context) extraContext += notif.context;
+    }
+
+    if (needsWebSearch(said)) {
+      setNote('Checking the web…');
+      const web = await getLiveWebContext(said);
+      if (web.offline) {
+        const msg = "You're offline right now, so I can't check live information.";
+        if (id === askId.current) speak(msg);
+        return {text: msg, partial: msg};
+      }
+      if (web.context) extraContext += `\nLive web info (use this to answer accurately): ${web.context}`;
+    }
+
     await ensureBrain();
     const s = setRef.current;
     setNote('Thinking…');
@@ -151,7 +197,7 @@ export function useAssistant() {
               `You are Spectrum, a personal assistant who talks like a real person: ${PERSONAS[s.persona]}. Use natural contractions and short sentences. ` +
               `You are talking to ${nameRef.current}. Now: ${new Date().toString()}. ` +
               `${s.lang === 'hi' ? 'Always reply in simple Hindi written in Devanagari script. ' : ''}` +
-              `Reply in one or two short plain sentences. If you don't know, say so. Never claim you did an action. ${memory}`,
+              `Reply in one or two short plain sentences. If you don't know, say so. Never claim you did an action. ${memory}${extraContext}`,
           },
           ...turnsRef.current.slice(-3).flatMap(t => [{role: 'user', content: t.said}, {role: 'assistant', content: t.response}]),
           {role: 'user', content: said},
@@ -377,7 +423,7 @@ export function useAssistant() {
     loadSettings().then(s => {
       setRef.current = s;
       setSettingsState(s);
-      Voice.warmup(voice());
+      Voice.warmup(voice(s.lang));
       ensureBrain()
         .then(() => llama.current?.completion({messages: [{role: 'user', content: 'hi'}], n_predict: 1, jinja: true, enable_thinking: false}))
         .then(() => setNote(IDLE_NOTE))
@@ -385,6 +431,17 @@ export function useAssistant() {
     });
 
     initCallMonitoring();
+
+    const voiceSub = DeviceEventEmitter.addListener('voiceStatus', e => {
+      const langLabel = e.lang === 'hi' ? 'Hindi' : 'English';
+      if (e.status === 'extracting') {
+        setDownload({label: `Preparing ${langLabel} voice package…`, progress: e.progress ?? 0});
+      } else if (e.status === 'loading') {
+        setDownload({label: `Loading ${langLabel} voice…`, progress: e.progress ?? 95});
+      } else if (e.status === 'ready' || e.status === 'error') {
+        setDownload(null);
+      }
+    });
 
     const sub = DeviceEventEmitter.addListener('speech', e => {
       if (e.type === 'wake') return listen(true);
@@ -437,10 +494,31 @@ export function useAssistant() {
     });
 
     return () => {
+      voiceSub.remove();
       sub.remove();
       callSub.remove();
     };
   }, []);
 
-  return {turns, name, setName, settings, update, phase, heard, reply, note, wake, toggleWake, cont, rms, press, ask, resetAll, clearChat};
+  return {
+    turns,
+    name,
+    setName,
+    settings,
+    update,
+    phase,
+    heard,
+    reply,
+    note,
+    wake,
+    toggleWake,
+    cont,
+    rms,
+    download,
+    downloadVoice,
+    press,
+    ask,
+    resetAll,
+    clearChat,
+  };
 }
