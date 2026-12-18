@@ -8,7 +8,9 @@ import {initCallMonitoring, saveCallNote} from './services/callNotes';
 import {handleMemory, recall, wipeMemory} from './services/memory';
 import {runCommand, wipeTasks} from './services/commands';
 import {wipeClients} from './services/clients';
+import {getNotificationsContext} from './services/notifications';
 import {wipeReminders} from './services/reminders';
+import {getLiveWebContext, needsWebSearch} from './services/webSearch';
 import {DEFAULTS, LENGTH, loadSettings, PERSONAS, saveSettings, Settings} from './settings';
 
 const {Voice, Wake, LiveSpeech} = NativeModules;
@@ -135,6 +137,29 @@ export function useAssistant() {
   }
 
   async function think(said: string, id: number, speak: (s: string) => void) {
+    let extraContext = '';
+
+    if (/\b(notifications?|unread messages?|summarize.*messages?|read.*messages?)\b/i.test(said)) {
+      setNote('Checking notifications…');
+      const notif = await getNotificationsContext();
+      if (notif.directReply) {
+        if (id === askId.current) speak(notif.directReply);
+        return {text: notif.directReply, partial: notif.directReply};
+      }
+      if (notif.context) extraContext += notif.context;
+    }
+
+    if (needsWebSearch(said)) {
+      setNote('Checking the web…');
+      const web = await getLiveWebContext(said);
+      if (web.offline) {
+        const msg = "You're offline right now, so I can't check live information.";
+        if (id === askId.current) speak(msg);
+        return {text: msg, partial: msg};
+      }
+      if (web.context) extraContext += `\nLive web info (use this to answer accurately): ${web.context}`;
+    }
+
     await ensureBrain();
     const s = setRef.current;
     setNote('Thinking…');
@@ -151,7 +176,7 @@ export function useAssistant() {
               `You are Spectrum, a personal assistant who talks like a real person: ${PERSONAS[s.persona]}. Use natural contractions and short sentences. ` +
               `You are talking to ${nameRef.current}. Now: ${new Date().toString()}. ` +
               `${s.lang === 'hi' ? 'Always reply in simple Hindi written in Devanagari script. ' : ''}` +
-              `Reply in one or two short plain sentences. If you don't know, say so. Never claim you did an action. ${memory}`,
+              `Reply in one or two short plain sentences. If you don't know, say so. Never claim you did an action. ${memory}${extraContext}`,
           },
           ...turnsRef.current.slice(-3).flatMap(t => [{role: 'user', content: t.said}, {role: 'assistant', content: t.response}]),
           {role: 'user', content: said},
