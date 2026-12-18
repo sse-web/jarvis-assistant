@@ -2,9 +2,9 @@ import {NativeModules} from 'react-native';
 import RNFS from 'react-native-fs';
 
 const FILE = `${RNFS.DocumentDirectoryPath}/reminders.json`;
-type Item = {id: number; title: string; at: number};
-const load = (): Promise<Item[]> => RNFS.readFile(FILE, 'utf8').then(JSON.parse).catch(() => []);
-const fmt = (t: number) => new Date(t).toLocaleString('en-IN', {weekday: 'short', hour: 'numeric', minute: '2-digit'});
+export type Item = {id: number; title: string; at: number};
+export const load = (): Promise<Item[]> => RNFS.readFile(FILE, 'utf8').then(JSON.parse).catch(() => []);
+export const fmt = (t: number) => new Date(t).toLocaleString('en-IN', {weekday: 'short', hour: 'numeric', minute: '2-digit'});
 
 // Returns a spoken reply for reminder commands, or null so that Qwen answers.
 export async function handleReminder(said: string): Promise<string | null> {
