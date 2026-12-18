@@ -19,6 +19,7 @@ class SpeechModule(private val ctx: ReactApplicationContext) : ReactContextBaseJ
     private var lang = "en-IN"
     private var retries = 0
     private var lastRmsTime = 0L
+    private var lastPartial = ""
     private val ui = Handler(Looper.getMainLooper())
     override fun getName() = "LiveSpeech"
 
@@ -37,30 +38,37 @@ class SpeechModule(private val ctx: ReactApplicationContext) : ReactContextBaseJ
     private fun fail(code: Int) {
         when (code) {
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-            SpeechRecognizer.ERROR_NO_MATCH -> send("final", "")
+            SpeechRecognizer.ERROR_NO_MATCH -> {
+                val fallback = lastPartial.trim()
+                lastPartial = ""
+                send("final", fallback)
+            }
             12, 13 -> if (lang == "hi-IN") {
-                send("error", "Hindi offline speech is not installed. Download it in Google speech settings.")
+                send("error", "Hindi speech pack is not installed. Download it in Google speech settings.")
             } else if (lang != "en-US") {
                 lang = "en-US"
                 ui.postDelayed({ begin() }, 200)
             } else {
-                send("error", "Offline English speech is not installed on this phone.")
+                send("error", "Speech recognition language pack is not installed on this phone.")
             }
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> send("error", "Microphone permission is needed.")
             else -> if (retries++ < 2) {
-                ui.postDelayed({ begin() }, 400)
+                ui.postDelayed({ begin() }, 450)
             } else {
-                send("error", "The microphone is busy. Tap the orb again.")
+                val fallback = lastPartial.trim()
+                lastPartial = ""
+                if (fallback.isNotEmpty()) send("final", fallback)
+                else send("error", "The microphone is busy. Tap the orb again.")
             }
         }
     }
 
     private fun createRecognizer(): SpeechRecognizer? {
         return when {
-            Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx) ->
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
             SpeechRecognizer.isRecognitionAvailable(ctx) ->
                 SpeechRecognizer.createSpeechRecognizer(ctx)
+            Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx) ->
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
             else -> null
         }
     }
@@ -75,6 +83,7 @@ class SpeechModule(private val ctx: ReactApplicationContext) : ReactContextBaseJ
 
     private fun begin() {
         destroyRecognizer()
+        lastPartial = ""
         val rec = createRecognizer()
         if (rec == null) {
             send("error", "Speech recognition is not available on this phone.")
@@ -84,9 +93,16 @@ class SpeechModule(private val ctx: ReactApplicationContext) : ReactContextBaseJ
             setRecognitionListener(object : RecognitionListener {
                 override fun onPartialResults(r: Bundle?) {
                     val t = words(r)
-                    if (t.isNotEmpty()) send("partial", t)
+                    if (t.isNotEmpty()) {
+                        lastPartial = t
+                        send("partial", t)
+                    }
                 }
-                override fun onResults(r: Bundle?) = send("final", words(r))
+                override fun onResults(r: Bundle?) {
+                    val t = words(r).ifEmpty { lastPartial }
+                    lastPartial = ""
+                    send("final", t)
+                }
                 override fun onError(e: Int) = fail(e)
                 override fun onRmsChanged(v: Float) {
                     val now = System.currentTimeMillis()
@@ -106,8 +122,9 @@ class SpeechModule(private val ctx: ReactApplicationContext) : ReactContextBaseJ
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
                     .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
-                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2500L)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
             )
         }
     }
