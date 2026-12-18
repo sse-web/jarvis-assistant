@@ -129,7 +129,7 @@ class SpeechModule(private val ctx: ReactApplicationContext) : ReactContextBaseJ
 
 class SpeechPackage : ReactPackage {
     override fun createNativeModules(c: ReactApplicationContext): List<NativeModule> =
-        listOf(SpeechModule(c), VoiceModule(c), ReminderModule(c), WakeModule(c))
+        listOf(SpeechModule(c), VoiceModule(c), ReminderModule(c), WakeModule(c), CallModule(c))
 
     override fun createViewManagers(c: ReactApplicationContext): List<ViewManager<View, *>> = emptyList()
 }
