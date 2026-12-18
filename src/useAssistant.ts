@@ -8,6 +8,7 @@ import {initCallMonitoring, saveCallNote} from './services/callNotes';
 import {handleMemory, recall, wipeMemory} from './services/memory';
 import {runCommand, wipeTasks} from './services/commands';
 import {wipeClients} from './services/clients';
+import {isOnline} from './services/net';
 import {getNotificationsContext} from './services/notifications';
 import {wipeReminders} from './services/reminders';
 import {getLiveWebContext, needsWebSearch} from './services/webSearch';
@@ -15,7 +16,10 @@ import {DEFAULTS, LENGTH, loadSettings, PERSONAS, saveSettings, Settings} from '
 
 const {Voice, Wake, LiveSpeech} = NativeModules;
 const DIR = RNFS.DocumentDirectoryPath;
-const BRAIN = 'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf';
+const BRAIN_URLS = [
+  'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf',
+  'https://hf-mirror.com/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf',
+];
 const FILE = `${DIR}/Qwen3.5-0.8B-Q4_K_M.gguf`;
 const COMMAND_NOTE = 'Command mode · say “end” to stop';
 const IDLE_NOTE = 'Tap the orb to speak';
@@ -109,7 +113,7 @@ export function useAssistant() {
     setNote(message);
     setTimeout(() => {
       if (phaseRef.current === 'idle' && !contRef.current) Wake.resume();
-    }, 200);
+    }, 250);
   };
 
   const startCont = () => {
@@ -134,20 +138,38 @@ export function useAssistant() {
   async function ensureBrain() {
     if (llama.current) return;
     if (!(await RNFS.exists(FILE))) {
+      if (!(await isOnline(3000))) {
+        throw new Error('Connect to internet once to download Qwen brain');
+      }
       setDownload({label: 'Downloading Qwen brain…', progress: 0});
+      let downloaded = false;
+      let lastErr: unknown = null;
       try {
-        const res = await RNFS.downloadFile({
-          fromUrl: BRAIN,
-          toFile: FILE + '.part',
-          progressInterval: 300,
-          progress: p => {
-            const pct = p.contentLength > 0 ? Math.round((100 * p.bytesWritten) / p.contentLength) : 0;
-            setDownload({label: 'Downloading Qwen brain…', progress: pct});
-            setNote(`Downloading brain ${pct}%`);
-          },
-        }).promise;
-        if (res.statusCode !== 200) throw new Error(`Download failed (${res.statusCode})`);
-        await RNFS.moveFile(FILE + '.part', FILE);
+        for (const url of BRAIN_URLS) {
+          try {
+            const res = await RNFS.downloadFile({
+              fromUrl: url,
+              toFile: FILE + '.part',
+              progressInterval: 300,
+              progress: p => {
+                const pct = p.contentLength > 0 ? Math.round((100 * p.bytesWritten) / p.contentLength) : 0;
+                setDownload({label: 'Downloading Qwen brain…', progress: pct});
+                setNote(`Downloading brain ${pct}%`);
+              },
+            }).promise;
+            if (res.statusCode === 200) {
+              await RNFS.moveFile(FILE + '.part', FILE);
+              downloaded = true;
+              break;
+            }
+            lastErr = new Error(`Download failed (${res.statusCode})`);
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        if (!downloaded) {
+          throw lastErr || new Error('Could not download Qwen brain. Check internet connection.');
+        }
       } finally {
         setDownload(null);
       }
@@ -346,8 +368,8 @@ export function useAssistant() {
       await RNFS.writeFile(`${DIR}/history.json`, JSON.stringify(turnsRef.current.slice(-500)), 'utf8');
       await queue;
       if (id === askId.current) finish();
-    } catch (e) {
-      if (id === askId.current) finish(String(e));
+    } catch (e: any) {
+      if (id === askId.current) finish(e?.message || String(e));
     }
   }
 
@@ -380,7 +402,7 @@ export function useAssistant() {
   async function listen(fromWake = false) {
     if (!(await allowMic())) return setNote('Microphone permission is needed');
     Wake.pause();
-    await new Promise(r => setTimeout(r, fromWake ? 120 : 250));
+    await new Promise(r => setTimeout(r, fromWake ? 200 : 350));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setPhase('listening');
     setHeard('');
@@ -427,7 +449,7 @@ export function useAssistant() {
       ensureBrain()
         .then(() => llama.current?.completion({messages: [{role: 'user', content: 'hi'}], n_predict: 1, jinja: true, enable_thinking: false}))
         .then(() => setNote(IDLE_NOTE))
-        .catch(e => setNote(String(e)));
+        .catch((e: any) => setNote(e?.message || String(e)));
     });
 
     initCallMonitoring();
