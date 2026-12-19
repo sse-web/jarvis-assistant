@@ -113,19 +113,21 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
         tts?.release()
         tts = null
         try {
+            // One shared Kokoro 1.0 pack for every language (old English and Hindi folders are removed).
+            File(ctx.filesDir, "kokoro").deleteRecursively()
+            File(ctx.filesDir, "kokoro-hi").deleteRecursively()
+            val p = folder("kokoro2", lang)
+            emitStatus(lang, "loading", 92)
             val kokoro = if (lang == "hi") {
-                val p = folder("kokoro-hi", lang)
-                emitStatus(lang, "loading", 92)
                 OfflineTtsKokoroModelConfig(
-                    model = "$p/model.onnx", voices = "$p/voices.bin",
+                    model = "$p/model.int8.onnx", voices = "$p/voices.bin",
                     tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data", lang = "hi"
                 )
             } else {
-                val p = folder("kokoro", lang)
-                emitStatus(lang, "loading", 92)
                 OfflineTtsKokoroModelConfig(
                     model = "$p/model.int8.onnx", voices = "$p/voices.bin",
-                    tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data"
+                    tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data",
+                    lexicon = "$p/lexicon-us-en.txt"
                 )
             }
             ttsKey = key

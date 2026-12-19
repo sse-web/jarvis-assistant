@@ -70,7 +70,7 @@ export function useAssistant() {
       lang,
       speed: s.speed,
       threads: s.voiceThreads,
-      sid: lang === 'hi' ? (s.female ? 31 : 33) : s.female ? 1 : 9,
+      sid: lang === 'hi' ? (s.female ? 31 : 33) : s.female ? 0 : 26, // af_alloy (the voice sample you liked) or bm_george
     };
   };
 
