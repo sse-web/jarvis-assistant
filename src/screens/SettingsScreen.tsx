@@ -1,10 +1,16 @@
-import React from 'react';
+import React, {useEffect, useState} from 'react';
 import {Alert, ScrollView, Text, TextInput} from 'react-native';
 import {Button, Card, Segment, s} from '../components/ui';
+import {LANGS} from '../languages';
+import {loadPacks} from '../services/packs';
 import type {useAssistant} from '../useAssistant';
 
-export default function SettingsScreen({a}: {a: ReturnType<typeof useAssistant>}) {
+export default function SettingsScreen({a, refresh, onStore, onSetup}: {
+  a: ReturnType<typeof useAssistant>; refresh?: string; onStore?: () => void; onSetup?: () => void;
+}) {
   const st = a.settings;
+  const [installed, setInstalled] = useState<string[]>([]);
+  useEffect(() => {loadPacks().then(p => setInstalled(p.langs));}, [refresh]);
   const row = (label: string, hint: string, control: React.ReactNode) => (
     <Card title={label}>
       {control}
@@ -21,8 +27,9 @@ export default function SettingsScreen({a}: {a: ReturnType<typeof useAssistant>}
       )}
       {row(
         'Language',
-        'Hindi uses a bigger voice model, so it is slower.',
-        <Segment value={st.lang} onChange={v => a.update({lang: v})} options={[['English', 'en'], ['हिंदी', 'hi']]} />,
+        'Only installed languages are listed. Get more in the Store.',
+        <Segment value={st.lang} onChange={v => a.update({lang: v})}
+          options={['en', ...installed].filter(c => LANGS[c]).map(c => [LANGS[c].native, c] as [string, string])} />,
       )}
       {row(
         'Personality',
@@ -92,6 +99,8 @@ export default function SettingsScreen({a}: {a: ReturnType<typeof useAssistant>}
           />
         </>,
       )}
+      {onStore && <Button label="Open the language store" onPress={onStore} />}
+      {onSetup && <Button label="Permissions and setup" onPress={onSetup} />}
       <Button label="Clear chat history" onPress={a.clearChat} />
       <Button
         danger

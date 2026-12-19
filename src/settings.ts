@@ -1,6 +1,6 @@
 import RNFS from 'react-native-fs';
 
-export type Lang = 'en' | 'hi';
+export type Lang = string;
 export type Settings = {
   lang: Lang;
   female: boolean;
