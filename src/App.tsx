@@ -74,6 +74,7 @@ function TabIcon({tab, color}: {tab: Tab; color: string}) {
 export default function App() {
   const a = useAssistant();
   const [tab, setTab] = useState<Tab>('Home');
+  const refresh = `${tab}:${a.turns.length}`;
 
   return (
     <LinearGradient colors={['#0b1026', '#04060f']} style={s.page}>
@@ -104,10 +105,10 @@ export default function App() {
             <ChatScreen a={a} />
           </View>
           <View style={[s.screen, tab !== 'Tasks' && s.hidden]}>
-            <TasksScreen />
+            <TasksScreen refresh={refresh} />
           </View>
           <View style={[s.screen, tab !== 'Clients' && s.hidden]}>
-            <ClientsScreen a={a} go={t => setTab(t as Tab)} />
+            <ClientsScreen a={a} go={t => setTab(t as Tab)} refresh={refresh} />
           </View>
           <View style={[s.screen, tab !== 'Settings' && s.hidden]}>
             <SettingsScreen a={a} />

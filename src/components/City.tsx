@@ -3,7 +3,15 @@ import {Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-na
 import {WebView} from 'react-native-webview';
 import {Client, daysQuiet, loadClients} from '../services/clients';
 
-export default function City({ask, go}: {ask: (q: string) => void; go?: (t: string) => void}) {
+export default function City({
+  ask,
+  go,
+  refresh,
+}: {
+  ask: (q: string) => void;
+  go?: (t: string) => void;
+  refresh?: string;
+}) {
   const [clients, setClients] = useState<Client[]>([]);
   const [picked, setPicked] = useState<Client | null>(null);
   const [review, setReview] = useState('');
@@ -12,7 +20,7 @@ export default function City({ask, go}: {ask: (q: string) => void; go?: (t: stri
 
   useEffect(() => {
     loadClients().then(setClients);
-  }, []);
+  }, [refresh]);
 
   const data = JSON.stringify(clients.map(c => ({name: c.name, notes: c.notes.length, days: daysQuiet(c)})));
 

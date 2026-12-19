@@ -1,4 +1,5 @@
 import {NativeModules, PermissionsAndroid, Platform} from 'react-native';
+import {Item, load as loadReminders} from './reminders';
 
 const {CalendarManager} = NativeModules;
 
@@ -22,13 +23,28 @@ async function ensureCalendarPermission(): Promise<boolean> {
   );
 }
 
-function dayBounds(offsetDays = 0): {start: number; end: number} {
-  const s = new Date();
-  s.setDate(s.getDate() + offsetDays);
+function dayBoundsForDate(day: Date): {start: number; end: number} {
+  const s = new Date(day);
   s.setHours(0, 0, 0, 0);
   const e = new Date(s);
   e.setHours(23, 59, 59, 999);
   return {start: s.getTime(), end: e.getTime()};
+}
+
+function dayBounds(offsetDays = 0): {start: number; end: number} {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return dayBoundsForDate(d);
+}
+
+export async function getCalendarEventsForDay(day: Date, requestPerm = false): Promise<CalendarEvent[]> {
+  if (Platform.OS !== 'android' || !CalendarManager?.getEvents) return [];
+  const hasPerm = requestPerm
+    ? await ensureCalendarPermission()
+    : await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_CALENDAR).catch(() => false);
+  if (!hasPerm) return [];
+  const {start, end} = dayBoundsForDate(day);
+  return CalendarManager.getEvents(start, end).catch(() => []);
 }
 
 function formatTime(ms: number): string {
@@ -54,7 +70,7 @@ function parseTime(raw: string): {hour: number; minute: number} | null {
   return {hour, minute};
 }
 
-function getFreeSlots(events: CalendarEvent[]): string {
+function getFreeSlots(events: CalendarEvent[], reminders: Item[]): string {
   const busyHours = new Set<number>();
   for (const ev of events) {
     if (ev.allDay) continue;
@@ -64,6 +80,9 @@ function getFreeSlots(events: CalendarEvent[]): string {
     for (let h = startH; h < Math.max(startH + 1, endH); h++) {
       busyHours.add(h);
     }
+  }
+  for (const r of reminders) {
+    busyHours.add(new Date(r.at).getHours());
   }
 
   const free: number[] = [];
@@ -89,9 +108,14 @@ function getFreeSlots(events: CalendarEvent[]): string {
 }
 
 export async function handleSchedule(said: string): Promise<string | null> {
-  const t = said.toLowerCase().replace(/[.?!]+$/, '').trim();
+  const t = said.toLowerCase().replace(/([ap])\.m\.?/g, '$1m').replace(/[.?!]+$/, '').trim();
 
-  // Add event: "schedule physics revision tomorrow at 6 pm" / "add meeting at 4:30 pm"
+  // Let handleReminder process reminder/alarm/timetable-add phrases
+  if (/\b(remind me|set (?:a |an )?(?:reminder|alarm)|add .+ (?:to|in) (?:my )?(?:timetable|schedule)|wake me)\b/i.test(t)) {
+    return null;
+  }
+
+  // Add calendar event: "schedule physics revision tomorrow at 6 pm" / "add meeting at 4:30 pm"
   const addMatch = t.match(
     /^(?:schedule|add (?:an? )?(?:event|meeting|class)|add to (?:my )?(?:timetable|calendar))\s+(.+?)\s+(?:(today|tomorrow)\s+)?at\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)$/i,
   );
@@ -105,7 +129,7 @@ export async function handleSchedule(said: string): Promise<string | null> {
     const start = new Date();
     if (isTomorrow) start.setDate(start.getDate() + 1);
     start.setHours(parsed.hour, parsed.minute, 0, 0);
-    const end = new Date(start.getTime() + 60 * 60 * 1000); // 1-hour default duration
+    const end = new Date(start.getTime() + 60 * 60 * 1000);
 
     try {
       const niceTitle = title.charAt(0).toUpperCase() + title.slice(1);
@@ -131,35 +155,51 @@ export async function handleSchedule(said: string): Promise<string | null> {
     }
   }
 
-  // Free slots
+  // Free slots (combines Android calendar + Spectrum reminders)
   if (/\bfree slots?\b/.test(t)) {
-    if (!(await ensureCalendarPermission())) return 'Calendar permission is needed to check your free slots.';
     const isTomorrow = /\btomorrow\b/.test(t);
+    const day = new Date();
+    if (isTomorrow) day.setDate(day.getDate() + 1);
     const {start, end} = dayBounds(isTomorrow ? 1 : 0);
-    try {
-      const events: CalendarEvent[] = await CalendarManager.getEvents(start, end);
-      return `${isTomorrow ? 'Tomorrow' : 'Today'} — ${getFreeSlots(events)}`;
-    } catch {
-      return "I couldn't read your calendar right now.";
-    }
+    const [events, allReminders] = await Promise.all([
+      getCalendarEventsForDay(day, true),
+      loadReminders(),
+    ]);
+    const dayReminders = allReminders.filter(r => r.at >= start && r.at <= end);
+    return `${isTomorrow ? 'Tomorrow' : 'Today'} — ${getFreeSlots(events, dayReminders)}`;
   }
 
-  // View timetable / schedule / calendar
-  if (/\b(timetable|schedule|calendar|my events|my meetings)\b/.test(t)) {
-    if (!(await ensureCalendarPermission())) return 'Calendar permission is needed to read your schedule.';
+  // View timetable / schedule / calendar (only matches questions or view requests)
+  const isViewQuery =
+    /^(?:what(?:'s| is)|show|check|read|list|view|tell me)\b.*\b(timetable|schedule|calendar|events|meetings)\b/i.test(t) ||
+    /^(?:my )?(timetable|schedule|calendar)(?:\s+(?:today|tomorrow))?$/i.test(t);
+
+  if (isViewQuery) {
     const isTomorrow = /\btomorrow\b/.test(t);
+    const day = new Date();
+    if (isTomorrow) day.setDate(day.getDate() + 1);
     const {start, end} = dayBounds(isTomorrow ? 1 : 0);
     const label = isTomorrow ? 'tomorrow' : 'today';
-    try {
-      const events: CalendarEvent[] = await CalendarManager.getEvents(start, end);
-      if (!events.length) return `Your calendar is completely free ${label}.`;
-      const list = events
-        .map(e => (e.allDay ? `${e.title} (all day)` : `${formatTime(e.startMs)} ${e.title}`))
-        .join(', ');
-      return `Your schedule for ${label}: ${list}.`;
-    } catch {
-      return "I couldn't read your calendar right now.";
-    }
+
+    const [events, allReminders] = await Promise.all([
+      getCalendarEventsForDay(day, true),
+      loadReminders(),
+    ]);
+    const dayReminders = allReminders.filter(r => r.at >= start && r.at <= end);
+
+    const combined = [
+      ...events.map(e => ({
+        at: e.startMs,
+        text: e.allDay ? `${e.title} (all day)` : `${formatTime(e.startMs)} ${e.title}`,
+      })),
+      ...dayReminders.map(r => ({
+        at: r.at,
+        text: `${formatTime(r.at)} ${r.title}`,
+      })),
+    ].sort((a, b) => a.at - b.at);
+
+    if (!combined.length) return `Your schedule is completely free ${label}.`;
+    return `Your schedule for ${label}: ${combined.map(x => x.text).join(', ')}.`;
   }
 
   return null;

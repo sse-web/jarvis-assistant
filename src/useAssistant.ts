@@ -8,14 +8,18 @@ import {initCallMonitoring, saveCallNote} from './services/callNotes';
 import {handleMemory, recall, wipeMemory} from './services/memory';
 import {runCommand, wipeTasks} from './services/commands';
 import {wipeClients} from './services/clients';
+import {isOnline} from './services/net';
 import {getNotificationsContext} from './services/notifications';
 import {wipeReminders} from './services/reminders';
 import {getLiveWebContext, needsWebSearch} from './services/webSearch';
 import {DEFAULTS, LENGTH, loadSettings, PERSONAS, saveSettings, Settings} from './settings';
 
-const {Voice, Wake, LiveSpeech} = NativeModules;
+const {Voice, Wake, LiveSpeech, CallManager} = NativeModules;
 const DIR = RNFS.DocumentDirectoryPath;
-const BRAIN = 'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf';
+const BRAIN_URLS = [
+  'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf',
+  'https://hf-mirror.com/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf',
+];
 const FILE = `${DIR}/Qwen3.5-0.8B-Q4_K_M.gguf`;
 const COMMAND_NOTE = 'Command mode · say “end” to stop';
 const IDLE_NOTE = 'Tap the orb to speak';
@@ -34,6 +38,7 @@ export function useAssistant() {
   const phaseRef = useRef<Phase>('idle');
   const muted = useRef(false);
   const contRef = useRef(false);
+  const onCall = useRef(false);
   const idleCount = useRef(0);
   const askId = useRef(0);
   const bargeOn = useRef(false);
@@ -89,6 +94,20 @@ export function useAssistant() {
     if ('lang' in patch || 'voiceThreads' in patch) {
       downloadVoice(next.lang);
     }
+    if ('callNotes' in patch) {
+      if (patch.callNotes) {
+        const ok = await initCallMonitoring();
+        if (!ok) {
+          const reverted = {...setRef.current, callNotes: false};
+          setRef.current = reverted;
+          setSettingsState(reverted);
+          await saveSettings(reverted);
+        }
+      } else {
+        CallManager?.stopMonitoring?.();
+        onCall.current = false;
+      }
+    }
   };
 
   const setName = (v: string) => {
@@ -108,8 +127,8 @@ export function useAssistant() {
     }
     setNote(message);
     setTimeout(() => {
-      if (phaseRef.current === 'idle' && !contRef.current) Wake.resume();
-    }, 200);
+      if (phaseRef.current === 'idle' && !contRef.current && !onCall.current) Wake.resume();
+    }, 250);
   };
 
   const startCont = () => {
@@ -134,20 +153,38 @@ export function useAssistant() {
   async function ensureBrain() {
     if (llama.current) return;
     if (!(await RNFS.exists(FILE))) {
+      if (!(await isOnline(3000))) {
+        throw new Error('Connect to internet once to download Qwen brain');
+      }
       setDownload({label: 'Downloading Qwen brain…', progress: 0});
+      let downloaded = false;
+      let lastErr: unknown = null;
       try {
-        const res = await RNFS.downloadFile({
-          fromUrl: BRAIN,
-          toFile: FILE + '.part',
-          progressInterval: 300,
-          progress: p => {
-            const pct = p.contentLength > 0 ? Math.round((100 * p.bytesWritten) / p.contentLength) : 0;
-            setDownload({label: 'Downloading Qwen brain…', progress: pct});
-            setNote(`Downloading brain ${pct}%`);
-          },
-        }).promise;
-        if (res.statusCode !== 200) throw new Error(`Download failed (${res.statusCode})`);
-        await RNFS.moveFile(FILE + '.part', FILE);
+        for (const url of BRAIN_URLS) {
+          try {
+            const res = await RNFS.downloadFile({
+              fromUrl: url,
+              toFile: FILE + '.part',
+              progressInterval: 300,
+              progress: p => {
+                const pct = p.contentLength > 0 ? Math.round((100 * p.bytesWritten) / p.contentLength) : 0;
+                setDownload({label: 'Downloading Qwen brain…', progress: pct});
+                setNote(`Downloading brain ${pct}%`);
+              },
+            }).promise;
+            if (res.statusCode === 200) {
+              await RNFS.moveFile(FILE + '.part', FILE);
+              downloaded = true;
+              break;
+            }
+            lastErr = new Error(`Download failed (${res.statusCode})`);
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        if (!downloaded) {
+          throw lastErr || new Error('Could not download Qwen brain. Check internet connection.');
+        }
       } finally {
         setDownload(null);
       }
@@ -170,7 +207,7 @@ export function useAssistant() {
       if (notif.context) extraContext += notif.context;
     }
 
-    if (needsWebSearch(said)) {
+    if (setRef.current.webLookups && needsWebSearch(said)) {
       setNote('Checking the web…');
       const web = await getLiveWebContext(said);
       if (web.offline) {
@@ -346,8 +383,8 @@ export function useAssistant() {
       await RNFS.writeFile(`${DIR}/history.json`, JSON.stringify(turnsRef.current.slice(-500)), 'utf8');
       await queue;
       if (id === askId.current) finish();
-    } catch (e) {
-      if (id === askId.current) finish(String(e));
+    } catch (e: any) {
+      if (id === askId.current) finish(e?.message || String(e));
     }
   }
 
@@ -380,7 +417,7 @@ export function useAssistant() {
   async function listen(fromWake = false) {
     if (!(await allowMic())) return setNote('Microphone permission is needed');
     Wake.pause();
-    await new Promise(r => setTimeout(r, fromWake ? 120 : 250));
+    await new Promise(r => setTimeout(r, fromWake ? 200 : 350));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setPhase('listening');
     setHeard('');
@@ -423,14 +460,13 @@ export function useAssistant() {
     loadSettings().then(s => {
       setRef.current = s;
       setSettingsState(s);
+      if (s.callNotes) initCallMonitoring();
       Voice.warmup(voice(s.lang));
       ensureBrain()
         .then(() => llama.current?.completion({messages: [{role: 'user', content: 'hi'}], n_predict: 1, jinja: true, enable_thinking: false}))
         .then(() => setNote(IDLE_NOTE))
-        .catch(e => setNote(String(e)));
+        .catch((e: any) => setNote(e?.message || String(e)));
     });
-
-    initCallMonitoring();
 
     const voiceSub = DeviceEventEmitter.addListener('voiceStatus', e => {
       const langLabel = e.lang === 'hi' ? 'Hindi' : 'English';
@@ -457,9 +493,18 @@ export function useAssistant() {
       }
       if (e.type === 'final') {
         if (p === 'listening') ask(text, true);
-        else if (busy() && bargeOn.current && text && canBarge(text)) {
-          interrupt(text);
-          ask(text, true);
+        else if (busy() && bargeOn.current) {
+          if (text && canBarge(text)) {
+            interrupt(text);
+            ask(text, true);
+          } else if (!text) {
+            const activeId = askId.current;
+            setTimeout(() => {
+              if (askId.current === activeId && busy() && bargeOn.current) {
+                LiveSpeech.start(code());
+              }
+            }, 300);
+          }
         }
       }
       if (e.type === 'error') {
@@ -473,12 +518,15 @@ export function useAssistant() {
 
     const callSub = DeviceEventEmitter.addListener('call', async e => {
       if (e.state === 'ringing') {
+        onCall.current = true;
         Voice.stop();
         LiveSpeech.stop();
         setNote('Incoming call…');
       } else if (e.state === 'offhook') {
+        onCall.current = true;
         setNote('On call · mic paused');
       } else if (e.state === 'idle') {
+        onCall.current = false;
         setNote(IDLE_NOTE);
       } else if (e.state === 'recordingFound' && e.recordingPath) {
         await saveCallNote({
