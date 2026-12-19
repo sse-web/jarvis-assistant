@@ -118,10 +118,10 @@ class VoiceModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
             File(ctx.filesDir, "kokoro-hi").deleteRecursively()
             val p = folder("kokoro2", lang)
             emitStatus(lang, "loading", 92)
-            val kokoro = if (lang == "hi") {
+            val kokoro = if (lang != "en") {
                 OfflineTtsKokoroModelConfig(
                     model = "$p/model.int8.onnx", voices = "$p/voices.bin",
-                    tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data", lang = "hi"
+                    tokens = "$p/tokens.txt", dataDir = "$p/espeak-ng-data", lang = lang
                 )
             } else {
                 OfflineTtsKokoroModelConfig(

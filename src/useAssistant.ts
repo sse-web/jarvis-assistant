@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {DeviceEventEmitter, NativeModules, PermissionsAndroid} from 'react-native';
+import {DeviceEventEmitter, NativeModules} from 'react-native';
 import * as Haptics from 'expo-haptics';
 import {activateKeepAwakeAsync, deactivateKeepAwake} from 'expo-keep-awake';
 import RNFS from 'react-native-fs';
@@ -12,6 +12,10 @@ import {isOnline} from './services/net';
 import {getNotificationsContext} from './services/notifications';
 import {wipeReminders} from './services/reminders';
 import {getLiveWebContext, needsWebSearch} from './services/webSearch';
+import {initWhisper, WhisperContext} from 'whisper.rn';
+import {LANGS} from './languages';
+import {loadPacks, whisperFile} from './services/packs';
+import {isGranted, PERMS, PermId} from './services/permissions';
 import {DEFAULTS, LENGTH, loadSettings, PERSONAS, saveSettings, Settings} from './settings';
 
 const {Voice, Wake, LiveSpeech, CallManager} = NativeModules;
@@ -31,6 +35,9 @@ const wordSet = (s: string) => new Set(s.toLowerCase().match(/[a-z0-9\u0900-\u09
 
 export function useAssistant() {
   const llama = useRef<LlamaContext | null>(null);
+  const whisper = useRef<{path: string; ctx: WhisperContext} | null>(null);
+  const whisperStop = useRef<null | (() => void)>(null);
+  const usedWhisper = useRef(false);
   const loadedThreads = useRef(0);
   const turnsRef = useRef<Turn[]>([]);
   const nameRef = useRef('User');
@@ -57,28 +64,21 @@ export function useAssistant() {
   const [rms, setRms] = useState(0);
   const [download, setDownload] = useState<DownloadState>(null);
 
-  const code = () => (setRef.current.lang === 'hi' ? 'hi-IN' : 'en-IN');
+  const code = () => (LANGS[setRef.current.lang] ?? LANGS.en).stt;
   const busy = () => phaseRef.current === 'thinking' || phaseRef.current === 'speaking';
   const setPhase = (p: Phase) => {
     phaseRef.current = p;
     setPhaseState(p);
     if (p !== 'listening') setRms(0);
   };
-  const voice = (lang = setRef.current.lang) => {
+  const voice = (lang: string = setRef.current.lang) => {
     const s = setRef.current;
-    return {
-      lang,
-      speed: s.speed,
-      threads: s.voiceThreads,
-      sid: lang === 'hi' ? (s.female ? 31 : 33) : s.female ? 0 : 26, // af_alloy (the voice sample you liked) or bm_george
-    };
+    const L = LANGS[lang] ?? LANGS.en;
+    return {lang: L.espeak, speed: s.speed, threads: s.voiceThreads, sid: s.female ? L.female : L.male};
   };
 
-  const downloadVoice = (lang: 'en' | 'hi') => {
-    setDownload({
-      label: lang === 'hi' ? 'Preparing Hindi voice package…' : 'Preparing English voice package…',
-      progress: 0,
-    });
+  const downloadVoice = (lang: string) => {
+    setDownload({label: `Preparing ${(LANGS[lang] ?? LANGS.en).name} voice…`, progress: 0});
     Voice.warmup(voice(lang));
   };
 
@@ -92,6 +92,10 @@ export function useAssistant() {
       llama.current = null;
     }
     if ('lang' in patch || 'voiceThreads' in patch) {
+      if ('lang' in patch) {
+        whisper.current?.ctx.release?.();
+        whisper.current = null;
+      }
       downloadVoice(next.lang);
     }
     if ('callNotes' in patch) {
@@ -237,7 +241,7 @@ export function useAssistant() {
             content:
               `You are Spectrum, a personal assistant who talks like a real person: ${PERSONAS[s.persona]}. Use natural contractions and short sentences. ` +
               `You are talking to ${nameRef.current}. Now: ${new Date().toString()}. ` +
-              `${s.lang === 'hi' ? 'Always reply in simple Hindi written in Devanagari script. ' : ''}` +
+              `${s.lang !== 'en' ? `Always reply in simple ${LANGS[s.lang]?.name ?? 'English'}${LANGS[s.lang]?.script ?? ''}. ` : ''}` +
               `Reply in one or two short plain sentences. If you don't know, say so. Never claim you did an action. ${memory}${extraContext}`,
           },
           ...turnsRef.current.slice(-3).flatMap(t => [{role: 'user', content: t.said}, {role: 'assistant', content: t.response}]),
@@ -335,10 +339,16 @@ export function useAssistant() {
       return say('This erases everything I know about you. Say confirm to continue.');
     }
 
+    const blocked = await gate(t);
+    if (blocked) {
+      setHeard('');
+      return say(blocked);
+    }
+
     setPhase('thinking');
     setNote('Thinking…');
 
-    bargeOn.current = fromVoice && setRef.current.interrupt;
+    bargeOn.current = fromVoice && setRef.current.interrupt && !usedWhisper.current;
     if (bargeOn.current) {
       setTimeout(() => id === askId.current && bargeOn.current && LiveSpeech.start(code()), 250);
     }
@@ -413,19 +423,74 @@ export function useAssistant() {
     return heardWords.length > 0 && heardWords.filter(w => own.has(w)).length / heardWords.length < 0.5;
   }
 
+  const LOCKED = 'Open Settings, then Permissions, to allow it.';
   async function allowMic() {
-    const ok = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
-    return ok === PermissionsAndroid.RESULTS.GRANTED;
+    return isGranted('mic');
+  }
+
+  // Features stay locked until their permission is granted in Setup.
+  async function gate(t: string): Promise<string | null> {
+    const lock = (what: string, id: PermId) => `${what} needs ${PERMS.find(p => p.id === id)!.title} access. ${LOCKED}`;
+    if (/\b(remind me|set (a |an )?(reminder|alarm)|wake me|add .+ (to|in) (my )?(timetable|schedule))\b/.test(t)) {
+      return (await isGranted('notify')) ? null : lock('Reminders and alarms', 'notify');
+    }
+    if (/\b(calendar|timetable|schedule|free slots?|meeting|event)\b/.test(t) && !(await isGranted('calendar'))) return lock('Your calendar', 'calendar');
+    if (/\b(answer|accept|pick up)( the)? call\b|speakerphone/.test(t) && !(await isGranted('phone'))) return lock('Call control', 'phone');
+    if (/\b(notifications?|unread messages?|summarize.*messages?|read.*messages?)\b/.test(t) && !(await isGranted('access'))) return lock('Reading notifications', 'access');
+    return null;
+  }
+
+  async function listenWhisper(path: string) {
+    try {
+      if (!whisper.current || whisper.current.path !== path) {
+        setNote('Loading speech model…');
+        whisper.current = {path, ctx: await initWhisper({filePath: path})};
+      }
+      const {stop, subscribe} = await whisper.current.ctx.transcribeRealtime({
+        language: (LANGS[setRef.current.lang] ?? LANGS.en).whisper, realtimeAudioSec: 30, maxThreads: 4,
+      });
+      let last = '';
+      let done = false;
+      let timer: any = null;
+      whisperStop.current = () => stop();
+      setNote('Listening…');
+      subscribe(({isCapturing, data, error}: any) => {
+        if (data?.result) {
+          last = data.result.trim();
+          setHeard(last);
+          clearTimeout(timer);
+          timer = setTimeout(() => stop(), 2500); // about 2.5 seconds of quiet ends the sentence
+        }
+        if (error) setNote(String(error));
+        if (!isCapturing && !done) {
+          done = true;
+          clearTimeout(timer);
+          whisperStop.current = null;
+          ask(last, true);
+        }
+      });
+    } catch (e: any) {
+      whisperStop.current = null;
+      finish(e?.message || String(e));
+    }
   }
 
   async function listen(fromWake = false) {
-    if (!(await allowMic())) return setNote('Microphone permission is needed');
+    if (!(await allowMic())) return setNote(`Listening needs Microphone access. ${LOCKED}`);
     Wake.pause();
     await new Promise(r => setTimeout(r, fromWake ? 200 : 350));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setPhase('listening');
     setHeard('');
     setNote('Listening…');
+    usedWhisper.current = false;
+    if (setRef.current.lang !== 'en') {
+      const file = await whisperFile();
+      if (file) {
+        usedWhisper.current = true;
+        return listenWhisper(file);
+      }
+    }
     LiveSpeech.start(code());
   }
 
@@ -435,7 +500,7 @@ export function useAssistant() {
       return;
     }
     if (phaseRef.current === 'idle') listen();
-    else if (phaseRef.current === 'listening') LiveSpeech.stop();
+    else if (phaseRef.current === 'listening') (whisperStop.current ? whisperStop.current() : LiveSpeech.stop());
     else {
       askId.current++;
       muted.current = true;
@@ -450,8 +515,8 @@ export function useAssistant() {
       Wake.stop();
       setWake(false);
     } else {
-      if (!(await allowMic())) return;
-      await PermissionsAndroid.request('android.permission.POST_NOTIFICATIONS' as any);
+      if (!(await allowMic())) return setNote(`The wake word needs Microphone access. ${LOCKED}`);
+      if (!(await isGranted('notify'))) return setNote(`The wake word needs Notifications access. ${LOCKED}`);
       Wake.start();
       setWake(true);
     }
@@ -464,7 +529,7 @@ export function useAssistant() {
     loadSettings().then(s => {
       setRef.current = s;
       setSettingsState(s);
-      if (s.callNotes) initCallMonitoring();
+      isGranted('phone').then(ok => ok && s.callNotes && initCallMonitoring());
       Voice.warmup(voice(s.lang));
       ensureBrain()
         .then(() => llama.current?.completion({messages: [{role: 'user', content: 'hi'}], n_predict: 1, jinja: true, enable_thinking: false}))
@@ -473,7 +538,7 @@ export function useAssistant() {
     });
 
     const voiceSub = DeviceEventEmitter.addListener('voiceStatus', e => {
-      const langLabel = e.lang === 'hi' ? 'Hindi' : 'English';
+      const langLabel = Object.values(LANGS).find(l => l.espeak === e.lang)?.name ?? 'English';
       if (e.status === 'extracting') {
         setDownload({label: `Preparing ${langLabel} voice package…`, progress: e.progress ?? 0});
       } else if (e.status === 'loading') {
