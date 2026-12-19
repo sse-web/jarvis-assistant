@@ -70,7 +70,7 @@ export function useAssistant() {
       lang,
       speed: s.speed,
       threads: s.voiceThreads,
-      sid: lang === 'hi' ? (s.female ? 31 : 33) : s.female ? 1 : 9,
+      sid: lang === 'hi' ? (s.female ? 31 : 33) : s.female ? 0 : 26, // af_alloy (the voice sample you liked) or bm_george
     };
   };
 
@@ -214,6 +214,10 @@ export function useAssistant() {
         const msg = "You're offline right now, so I can't check live information.";
         if (id === askId.current) speak(msg);
         return {text: msg, partial: msg};
+      }
+      if (web.reply) {
+        if (id === askId.current) speak(web.reply);
+        return {text: web.reply, partial: web.reply};
       }
       if (web.context) extraContext += `\nLive web info (use this to answer accurately): ${web.context}`;
     }

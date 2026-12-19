@@ -41,8 +41,6 @@ jobs:
           base=https://github.com/k2-fsa/sherpa-onnx/releases/download
           mkdir -p android/app/libs android/app/src/main/assets
           curl -fL --retry 3 -o android/app/libs/sherpa-onnx.aar $base/v1.12.40/sherpa-onnx-1.12.40.aar
-          curl -fL --retry 3 $base/tts-models/kokoro-int8-en-v0_19.tar.bz2 | tar -xj -C android/app/src/main/assets
-          mv android/app/src/main/assets/kokoro-int8-en-v0_19 android/app/src/main/assets/kokoro
           m=sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
           curl -fL --retry 3 $base/kws-models/$m.tar.bz2 | tar -xj
           out=android/app/src/main/assets/kws; mkdir -p $out
@@ -52,10 +50,41 @@ jobs:
           echo "SPECTRUM :2.0 #0.25 @SPECTRUM" > words.txt
           sherpa-onnx-cli text2token --tokens $m/tokens.txt --tokens-type bpe --bpe-model $m/bpe.model words.txt $out/keywords.txt
           cat $out/keywords.txt
-          # Hindi voice (multi-language Kokoro)
+          # One Kokoro 1.0 multi-language voice pack (English and Hindi), shrunk to int8 when it passes a test
           curl -fL --retry 3 $base/tts-models/kokoro-multi-lang-v1_0.tar.bz2 | tar -xj
-          hi=android/app/src/main/assets/kokoro-hi; mkdir -p $hi
-          cp -r kokoro-multi-lang-v1_0/{model.onnx,voices.bin,tokens.txt,espeak-ng-data} $hi/
+          pip install onnx onnxruntime
+          python - <<'PY'
+          import shutil
+          import onnx
+          from onnxruntime.quantization import QuantType, quantize_dynamic
+          import sherpa_onnx
+          d = "kokoro-multi-lang-v1_0"
+          src, dst = d + "/model.onnx", d + "/model.int8.onnx"
+
+          def smoke_test(path):
+              k = sherpa_onnx.OfflineTtsKokoroModelConfig(
+                  model=path, voices=d + "/voices.bin", tokens=d + "/tokens.txt",
+                  data_dir=d + "/espeak-ng-data", lexicon=d + "/lexicon-us-en.txt")
+              cfg = sherpa_onnx.OfflineTtsConfig(model=sherpa_onnx.OfflineTtsModelConfig(kokoro=k, num_threads=2))
+              audio = sherpa_onnx.OfflineTts(cfg).generate("Hello, this is a quick voice test.", sid=0, speed=1.0)
+              assert len(audio.samples) > 10000, "no audio"
+
+          try:
+              quantize_dynamic(src, dst, weight_type=QuantType.QUInt8)
+              q = onnx.load(dst)
+              del q.metadata_props[:]
+              q.metadata_props.extend(onnx.load(src, load_external_data=False).metadata_props)
+              onnx.save(q, dst)
+              smoke_test(dst)
+              print("INT8 VOICE MODEL OK")
+          except Exception as e:
+              print("INT8 FAILED, USING FULL-SIZE MODEL:", repr(e))
+              shutil.copy(src, dst)
+              smoke_test(dst)
+          PY
+          k=android/app/src/main/assets/kokoro2; mkdir -p $k
+          cp -r kokoro-multi-lang-v1_0/{model.int8.onnx,voices.bin,tokens.txt,lexicon-us-en.txt,espeak-ng-data} $k/
+          ls -lh $k
           # 3D city
           cp node_modules/three/build/three.min.js android/app/src/main/assets/three.min.js
       - name: Prepare release key

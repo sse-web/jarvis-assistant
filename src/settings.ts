@@ -17,7 +17,7 @@ export type Settings = {
 
 export const DEFAULTS: Settings = {
   lang: 'en',
-  female: false,
+  female: true,
   speed: 1.05,
   length: 'short',
   persona: 'friendly',
