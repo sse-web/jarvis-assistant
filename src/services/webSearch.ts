@@ -29,6 +29,43 @@ async function fetchWeather(city: string): Promise<string | null> {
   }
 }
 
+const decode = (s: string) =>
+  s.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&amp;/g, '&').trim();
+
+// Headlines from a news RSS feed (no key needed). Drops the " - Source" ending.
+export function parseHeadlines(xml: string, max = 4): string[] {
+  const out: string[] = [];
+  for (const m of xml.matchAll(/<item>[\s\S]*?<title>([\s\S]*?)<\/title>/g)) {
+    const t = decode(m[1]).replace(/\s+-\s+[^-]+$/, '').replace(/[.!?]+$/, '').trim();
+    if (t && !out.includes(t)) out.push(t);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+const FILLER = /\b(what'?s?|what is|tell me|give me|show me|read|the|latest|top|today'?s?|today|any|some|news|headlines?|about|on|for|me|please|is|are|there|new|in|from|going on)\b/gi;
+
+async function fetchNews(said: string): Promise<string | null> {
+  const topic = said.replace(FILLER, ' ').replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const url = topic
+    ? `https://news.google.com/rss/search?q=${encodeURIComponent(topic)}&hl=en-IN&gl=IN&ceid=IN:en`
+    : 'https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en';
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const res = await fetch(url, {signal: ctrl.signal});
+    const heads = parseHeadlines(await res.text());
+    if (!heads.length) return null;
+    const words = ['First', 'Second', 'Third', 'Fourth'];
+    return `${topic ? `Here is the latest on ${topic}.` : 'Here are the top headlines.'} ${heads.map((h, i) => `${words[i]}, ${h}.`).join(' ')}`;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchInstantAnswer(query: string): Promise<string | null> {
   try {
     const ddgRes = await fetch(
@@ -57,9 +94,16 @@ async function fetchInstantAnswer(query: string): Promise<string | null> {
 
 export async function getLiveWebContext(
   said: string,
-): Promise<{offline: boolean; context: string | null}> {
+): Promise<{offline: boolean; context: string | null; reply?: string}> {
   if (!(await isOnline())) {
     return {offline: true, context: null};
+  }
+
+  if (/\bnews\b|\bheadlines?\b/i.test(said)) {
+    const reply = await fetchNews(said);
+    return reply
+      ? {offline: false, context: null, reply}
+      : {offline: false, context: null, reply: "I couldn't load the news right now. Please try again in a moment."};
   }
 
   const weatherMatch = said.match(/\b(?:weather|forecast)(?:\s+in|\s+at|\s+for)?\s+([a-zA-Z\s]+)/i);

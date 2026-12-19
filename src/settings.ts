@@ -1,6 +1,6 @@
 import RNFS from 'react-native-fs';
 
-export type Lang = 'en' | 'hi';
+export type Lang = string;
 export type Settings = {
   lang: Lang;
   female: boolean;
@@ -17,7 +17,7 @@ export type Settings = {
 
 export const DEFAULTS: Settings = {
   lang: 'en',
-  female: false,
+  female: true,
   speed: 1.05,
   length: 'short',
   persona: 'friendly',
