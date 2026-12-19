@@ -215,6 +215,10 @@ export function useAssistant() {
         if (id === askId.current) speak(msg);
         return {text: msg, partial: msg};
       }
+      if (web.reply) {
+        if (id === askId.current) speak(web.reply);
+        return {text: web.reply, partial: web.reply};
+      }
       if (web.context) extraContext += `\nLive web info (use this to answer accurately): ${web.context}`;
     }
 
